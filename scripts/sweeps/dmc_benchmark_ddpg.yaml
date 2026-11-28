@@ -40,7 +40,7 @@ runs:
 
   ddpg_dmc_finger_turn_hard:
     experiment: ddpg/dmc
-    overrides: [environment.task=finger-turn-hard]
+    overrides: [environment.task=finger-turn_hard]
 
   ddpg_dmc_reacher_hard:
     experiment: ddpg/dmc

@@ -126,7 +126,7 @@ There are two runners, that read the sweep config files:
 | `scripts/run_measured_sweep.sh` | Serial, one pinned idle GPU, thread-capped. For wall-clock, which parallelism destroys. |
 
 `scripts/sweeps/dmc_benchmark.yaml` extends the DMC side to six more tasks
-(walker-walk, walker-run, quadruped-run, finger-turn-hard, reacher-hard,
+(walker-walk, walker-run, quadruped-run, finger-turn_hard, reacher-hard,
 hopper-hop) for TD-MPC2, DreamerV3 and PPO under the W&B tag `dmc-v1`;
 `dmc_benchmark_ddpg.yaml` runs DDPG on the same tasks plus cheetah-run on CPU.
 

@@ -7,7 +7,14 @@
 #   ./scripts/run_sweep.sh --sweep scripts/sweeps/dmc_benchmark.yaml --gpus 0,1,2,3,4,5,6,7
 #
 # Jobs are ordered longest first (TD-MPC2, then DreamerV3, then PPO) so the
-# queue does not end on a multi-hour tail. DDPG is CPU-only and lives in
+# queue does not end on a multi-hour tail.
+#
+# Dreamer rows run eager in fp32: on Lena's RTX 2080 Ti (Turing) bf16 is
+# emulated and max-autotune never finishes tuning (64 KB shared-memory limit);
+# eager fp32 measured fastest there (~16.6 agent steps/s on walker-walk).
+#
+# finger's dm_control task is turn_hard, so its id is finger-turn_hard
+# (environment/dmc.yaml splits on the first hyphen only). DDPG is CPU-only and lives in
 # dmc_benchmark_ddpg.yaml so it does not hold a GPU worker.
 
 common:
@@ -81,7 +88,7 @@ runs:
   tdmpc2_dmc_finger_turn_hard:
     experiment: tdmpc2/dmc
     overrides:
-      - environment.task=finger-turn-hard
+      - environment.task=finger-turn_hard
     smoke_overrides: *smoke_tdmpc2
 
   tdmpc2_dmc_reacher_hard:
@@ -99,36 +106,48 @@ runs:
   dreamer_dmc_walker_walk:
     experiment: dreamer/dmc
     overrides:
+      - algorithm.dreamer_config.compile=false
+      - algorithm.dreamer_config.perf.amp=off
       - environment.task=walker-walk
     smoke_overrides: *smoke_dreamer
 
   dreamer_dmc_walker_run:
     experiment: dreamer/dmc
     overrides:
+      - algorithm.dreamer_config.compile=false
+      - algorithm.dreamer_config.perf.amp=off
       - environment.task=walker-run
     smoke_overrides: *smoke_dreamer
 
   dreamer_dmc_quadruped_run:
     experiment: dreamer/dmc
     overrides:
+      - algorithm.dreamer_config.compile=false
+      - algorithm.dreamer_config.perf.amp=off
       - environment.task=quadruped-run
     smoke_overrides: *smoke_dreamer
 
   dreamer_dmc_finger_turn_hard:
     experiment: dreamer/dmc
     overrides:
-      - environment.task=finger-turn-hard
+      - algorithm.dreamer_config.compile=false
+      - algorithm.dreamer_config.perf.amp=off
+      - environment.task=finger-turn_hard
     smoke_overrides: *smoke_dreamer
 
   dreamer_dmc_reacher_hard:
     experiment: dreamer/dmc
     overrides:
+      - algorithm.dreamer_config.compile=false
+      - algorithm.dreamer_config.perf.amp=off
       - environment.task=reacher-hard
     smoke_overrides: *smoke_dreamer
 
   dreamer_dmc_hopper_hop:
     experiment: dreamer/dmc
     overrides:
+      - algorithm.dreamer_config.compile=false
+      - algorithm.dreamer_config.perf.amp=off
       - environment.task=hopper-hop
     smoke_overrides: *smoke_dreamer
 
@@ -156,7 +175,7 @@ runs:
   ppo_dmc_finger_turn_hard:
     experiment: ppo/dmc
     overrides:
-      - environment.task=finger-turn-hard
+      - environment.task=finger-turn_hard
       - trainer.accelerator=gpu
     smoke_overrides: *smoke_ppo
 

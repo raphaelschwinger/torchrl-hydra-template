@@ -18,10 +18,15 @@ transforms:
   # (github.com/nicklashansen/tdmpc2, envs/dmcontrol.py).
   - _target_: torchrl.envs.transforms.FrameSkipTransform
     frame_skip: 2
-  # Flatten the dm_control obs dict (e.g. position: 8, velocity: 9) into a
-  # single "observation" vector (alphabetical order = upstream's dict order).
+  # Flatten the dm_control obs dict into a single "observation" vector. No
+  # in_keys: CatTensors then takes every observation key in sorted order, so
+  # one stack serves every domain (cheetah: position+velocity, 17 dims;
+  # walker: height+orientations+velocity, 24; quadruped: 78; ...). A
+  # hardcoded [position, velocity] crashed walker/quadruped and silently
+  # dropped keys on reacher (to_target) and hopper (touch). Sorted order
+  # matches dm_control's own order for cheetah, so official TD-MPC2
+  # checkpoints still load there; other domains may differ in order.
   - _target_: torchrl.envs.transforms.CatTensors
-    in_keys: [position, velocity]
     out_key: observation
   - _target_: torchrl.envs.transforms.DoubleToFloat
   - _target_: torchrl.envs.transforms.InitTracker
