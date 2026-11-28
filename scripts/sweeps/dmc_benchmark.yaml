@@ -1,5 +1,6 @@
 # DMC Proprio benchmark: TD-MPC2, DreamerV3 and PPO on six dm_control tasks,
-# 3 seeds x 1M agent steps, compared against the TD-MPC2 repo's per-seed
+# 3 seeds; TD-MPC2 and DreamerV3 at 500k agent steps (the DreamerV3 paper's
+# DMC Proprio budget; fits a weekend on 8x RTX 2080 Ti), PPO at 1M, compared against the TD-MPC2 repo's per-seed
 # results CSVs and cleanRL's ppo_continuous_action dm_control table.
 # cheetah-run is already covered by benchmarks.yaml.
 #
@@ -69,42 +70,49 @@ x-smoke:
 runs:
   tdmpc2_dmc_walker_walk:
     experiment: tdmpc2/dmc
+    total_frames: 500_000
     overrides:
       - environment.task=walker-walk
     smoke_overrides: *smoke_tdmpc2
 
   tdmpc2_dmc_walker_run:
     experiment: tdmpc2/dmc
+    total_frames: 500_000
     overrides:
       - environment.task=walker-run
     smoke_overrides: *smoke_tdmpc2
 
   tdmpc2_dmc_quadruped_run:
     experiment: tdmpc2/dmc
+    total_frames: 500_000
     overrides:
       - environment.task=quadruped-run
     smoke_overrides: *smoke_tdmpc2
 
   tdmpc2_dmc_finger_turn_hard:
     experiment: tdmpc2/dmc
+    total_frames: 500_000
     overrides:
       - environment.task=finger-turn_hard
     smoke_overrides: *smoke_tdmpc2
 
   tdmpc2_dmc_reacher_hard:
     experiment: tdmpc2/dmc
+    total_frames: 500_000
     overrides:
       - environment.task=reacher-hard
     smoke_overrides: *smoke_tdmpc2
 
   tdmpc2_dmc_hopper_hop:
     experiment: tdmpc2/dmc
+    total_frames: 500_000
     overrides:
       - environment.task=hopper-hop
     smoke_overrides: *smoke_tdmpc2
 
   dreamer_dmc_walker_walk:
     experiment: dreamer/dmc
+    total_frames: 500_000
     overrides:
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
@@ -113,6 +121,7 @@ runs:
 
   dreamer_dmc_walker_run:
     experiment: dreamer/dmc
+    total_frames: 500_000
     overrides:
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
@@ -121,6 +130,7 @@ runs:
 
   dreamer_dmc_quadruped_run:
     experiment: dreamer/dmc
+    total_frames: 500_000
     overrides:
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
@@ -129,6 +139,7 @@ runs:
 
   dreamer_dmc_finger_turn_hard:
     experiment: dreamer/dmc
+    total_frames: 500_000
     overrides:
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
@@ -137,6 +148,7 @@ runs:
 
   dreamer_dmc_reacher_hard:
     experiment: dreamer/dmc
+    total_frames: 500_000
     overrides:
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
@@ -145,6 +157,7 @@ runs:
 
   dreamer_dmc_hopper_hop:
     experiment: dreamer/dmc
+    total_frames: 500_000
     overrides:
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
