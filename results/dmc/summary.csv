@@ -5,6 +5,9 @@ ddpg,cheetah-run,3,859.3,27.88,1000000,416
 ddpg,finger-turn_hard,1,953.5,36.0,1000000,399
 ddpg,finger-turn_hard,2,965.9,22.6,1000000,400
 ddpg,finger-turn_hard,3,872.3,307.14,1000000,407
+ddpg,hopper-hop,1,239.45,85.33,1000000,333
+ddpg,hopper-hop,2,212.35,75.0,1000000,329
+ddpg,hopper-hop,3,473.24,166.48,1000000,331
 ddpg,quadruped-run,1,711.29,17.73,1000000,438
 ddpg,quadruped-run,2,797.38,26.5,1000000,443
 ddpg,quadruped-run,3,680.43,59.02,1000000,434
@@ -39,6 +42,8 @@ ppo,finger-turn_hard,1,200.0,421.64,1001472,181
 ppo,finger-turn_hard,2,200.0,421.64,1001472,179
 ppo,finger-turn_hard,3,200.0,421.64,1001472,180
 ppo,hopper-hop,1,0.0,0.0,1001472,170
+ppo,hopper-hop,2,0.01,0.02,1001472,164
+ppo,hopper-hop,3,0.0,0.0,1001472,164
 ppo,quadruped-run,1,239.91,16.34,1001472,194
 ppo,quadruped-run,2,167.99,149.01,1001472,189
 ppo,quadruped-run,3,104.38,142.27,1001472,187
