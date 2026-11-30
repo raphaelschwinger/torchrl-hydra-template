@@ -68,6 +68,8 @@ Reference implementation: [torchrl SOTA DDPG](https://github.com/pytorch/rl/blob
 
 ## Experimental results
 
+**DMC benchmark (`dmc-v1`).** DDPG (`experiment=ddpg/dmc`, CPU) at 1M agent steps, 3 seeds: cheetah-run 854, walker-walk 973, walker-run 786, quadruped-run 730, finger-turn_hard 931, reacher-hard 906, hopper-hop 308. Full table with published references: [docs/evaluation.md](../../../docs/evaluation.md#dmc-proprio--six-more-tasks-dmc-v1); per-seed curves in [`results/dmc/ddpg/`](../../../results/dmc/ddpg/).
+
 **Live W&B table (canonical):** [LatentLab/torchrl-hydra-template — Table](https://wandb.ai/LatentLab/torchrl-hydra-template/table)
 
 | Run | Environment | Config | Seed | Frames | Eval return | Notes |

@@ -153,7 +153,9 @@ all protocol, never learning knobs. Runs log in a layout
 [openrlbenchmark](https://github.com/openrlbenchmark/openrlbenchmark) can
 consume directly, so algorithms are comparable on one axis. See
 [docs/evaluation.md](docs/evaluation.md) for the full protocol, the logging
-contract, and benchmark results.
+contract, and benchmark results. TD-MPC2, DreamerV3, PPO and DDPG are
+benchmarked on seven DeepMind Control tasks against published numbers, with
+per-seed curves in [`results/dmc/`](results/dmc/).
 
 ![DMC cheetah-run return](docs/figures/dmc.png)
 

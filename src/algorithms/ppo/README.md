@@ -124,6 +124,8 @@ Core and continuous-action details from the
 
 ## Experimental results
 
+**DMC benchmark (`dmc-v1`).** PPO at 1M steps, 3 seeds: walker-walk 348, walker-run 118, quadruped-run 171, finger-turn_hard 200, reacher-hard 370, hopper-hop 0 — in line with cleanRL's `ppo_continuous_action` dm_control table. Full table with published references: [docs/evaluation.md](../../../docs/evaluation.md#dmc-proprio--six-more-tasks-dmc-v1); per-seed curves in [`results/dmc/ppo/`](../../../results/dmc/ppo/).
+
 **Live W&B table (canonical):** [LatentLab/torchrl-hydra-template — Table](https://wandb.ai/LatentLab/torchrl-hydra-template/table)
 
 | Run | Environment | Config | Seed | Frames | Eval return | Notes |
