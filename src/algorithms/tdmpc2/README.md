@@ -157,3 +157,35 @@ Verified result with the official `cheetah-run-1.pt` (2023-06-03) through this p
 | [tdmpc2_cheetah-run_2026-08-03_16-09-04](https://wandb.ai/LatentLab/torchrl-hydra-template/runs/nd3ojze5) | cheetah-run | `experiment=tdmpc2/dmc` | 1 | 1,000,000 | 899.7 | — |
 | [tdmpc2_cheetah-run_2026-08-03_16-57-43](https://wandb.ai/LatentLab/torchrl-hydra-template/runs/b1wqk7c2) | cheetah-run | `experiment=tdmpc2/dmc` | 2 | 1,000,000 | 920.4 | — |
 | [tdmpc2_cheetah-run_2026-08-03_19-51-37](https://wandb.ai/LatentLab/torchrl-hydra-template/runs/gxaltszp) | cheetah-run | `experiment=tdmpc2/dmc` | 3 | 1,000,000 | 901.7 | — |
+
+## All 28 DMC tasks and DMC100k
+
+`environment: dmc` flattens **every** dm_control observation key
+(`CatTensors` with `in_keys: null`), so `environment.task=` reaches all 28
+proprioceptive tasks (finger, quadruped, walker, hopper, humanoid, dog, …), not
+only the `position`/`velocity` domains. For the DMC100k budget (100k env steps
+= 50k agent steps at action repeat 2) add `trainer.total_frames=50_000`.
+
+- `scripts/sweeps/tdmpc2_dmc100k_val.yaml`: port check on six tasks × 3 seeds
+  against TD-MPC2's own per-seed scores at 100k env steps.
+- `scripts/sweeps/tdmpc2_optimisations_ablation.yaml`: runtime ablation on
+  finger-turn_easy, 15 rows × 5 seeds, all-off baseline (knobs `compile` with
+  mode strings, `tf32`, `amp`, `fused_optim`, `pin_memory`, `buffer_device`,
+  all off by default).
+
+### DMC100k port check (2026-11-25)
+
+Final eval return (10 episodes) at 100k env steps, published settings,
+3 seeds, against TD-MPC2's own 3 seeds (FastRL paper repo,
+`data/external/dmc/scores_per_seed.csv`):
+
+| Task | Ours: mean (min–max) | TD-MPC2 paper |
+|---|---|---|
+| cheetah-run | 576 (523–616) | 519 (454–614) |
+| walker-walk | 964 (953–972) | 962 (948–971) |
+| finger-spin | 915 (879–984) | 948 (920–986) |
+| reacher-easy | 918 (877–970) | 937 (860–978) |
+| quadruped-walk | 720 (360–904) | 487 (214–827) |
+| cartpole-swingup | 821 (799–843) | 839 (790–868) |
+
+Every task overlaps the published seed range.
