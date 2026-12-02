@@ -1,0 +1,41 @@
+# Atari-100k, the VALIDATION games (`val-atari100k` sweep, 5 seeds).
+#
+#   uv run scripts/benchmarks/fetch.py atari100k_val --refresh
+#   uv run scripts/benchmarks/plot.py atari100k_val
+#
+# 100k agent steps (400k frames) for every arm. Re-launches of a crashed run
+# (`crashed-rerun`) and the BankHeist duplicate launch (`bankheist-rerun`) are
+# excluded; where one (arm, game, seed) still has several runs, the newest counts.
+# Score: `eval/final_return_mean`; human-normalised (1.0 = human level).
+
+data:
+  entity: LatentLab
+  project: torchrl-hydra-template
+  filters:
+    state: finished
+    tags: {$in: [val-atari100k], $nin: [crashed-rerun, bankheist-rerun, dreamer-stock]}
+    config.trainer.total_frames: 100000
+    config.exp_name: {$in: [bbf_val, bbf_rr8_val, dreamer_val, der_val, rainbow_val, ppo_val]}
+  config: [exp_name, env_id, seed, trainer.total_frames]
+  keys: [eval/final_return_mean, eval/final_return_std]
+
+plot:
+  title: Atari-100k, validation games
+  seeds: 5
+  unit: human-normalised score
+  columns: {arm: exp_name, task: env_id, seed: seed, score: eval/final_return_mean}
+  normalisation: {kind: reference}
+  bootstrap: {reps: 50000, profile_reps: 2000, ci: 0.95, seed: 0}
+  profile_max: 4.0
+  arms:
+    - {label: "BBF (RR8)", color: blue, match: {exp_name: bbf_rr8_val}}
+    - {label: "BBF (RR2)", color: sky, match: {exp_name: bbf_val}}
+    - {label: DreamerV3, color: orange, match: {exp_name: dreamer_val}}
+    - {label: DER, color: green, match: {exp_name: der_val}}
+    - {label: Rainbow, color: red, match: {exp_name: rainbow_val}}
+    - {label: PPO, color: purple, match: {exp_name: ppo_val}}
+  # Random / human reference scores from the standard Atari-100k table (as used
+  # by DER, rliable and BBF); the full table is in atari100k_full.yml.
+  tasks:
+    - {id: Breakout-v5, random: 1.7, human: 30.5}
+    - {id: Hero-v5, random: 1027.0, human: 30826.4}

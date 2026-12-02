@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["wandb>=0.17", "pandas>=2.0", "pyyaml>=6.0"]
+# ///
+"""Fetch benchmark runs from W&B into a committed, human-readable cache.
+
+The ONLY script in the rliable figure pipeline that talks to W&B. Each
+``benchmarks/<name>.yml`` declares its own query under ``data:``; this writes
+one row per run to ``benchmarks/data/<name>.csv`` and pins the run IDs behind
+it in ``benchmarks/data/wandb.lock.yml``. ``scripts/benchmarks/plot.py`` then
+renders from the cache alone, so figures rebuild anywhere, without W&B access.
+
+Same contract as the paper template (raphaelschwinger/paper-template):
+
+* Without ``--refresh`` the pinned run IDs are re-read, so the set of runs a
+  figure reports cannot change by accident.
+* ``--refresh`` re-runs the filters and prints which runs entered and left.
+  Read that diff: it is the README's numbers changing.
+
+Usage::
+
+    uv run scripts/benchmarks/fetch.py                     # every config, pinned runs
+    uv run scripts/benchmarks/fetch.py dmc --refresh       # re-run dmc's query
+
+Needs ``wandb login`` or ``WANDB_API_KEY`` (the LatentLab project is public, but
+the W&B API still wants a key).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG_DIR = ROOT / "benchmarks"
+DATA_DIR = CONFIG_DIR / "data"
+LOCK = DATA_DIR / "wandb.lock.yml"
+
+# Rounding is not cosmetic: summation order differs across BLAS builds, and an
+# unrounded cache would differ between two machines fetching the same runs.
+ROUND = 6
+
+
+def load_config(name: str) -> dict:
+    with open(CONFIG_DIR / f"{name}.yml") as f:
+        return yaml.safe_load(f)
+
+
+def all_configs() -> list[str]:
+    return sorted(p.stem for p in CONFIG_DIR.glob("*.yml"))
+
+
+def lookup(tree: Any, dotted: str) -> Any:
+    """``a.b.c`` into a nested dict; W&B may also store it flat."""
+    if isinstance(tree, dict) and dotted in tree:
+        return tree[dotted]
+    node = tree
+    for part in dotted.split("."):
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            return None
+    # W&B wraps some config values as {"value": x}.
+    if isinstance(node, dict) and set(node) == {"value"}:
+        return node["value"]
+    return node
+
+
+def row(run, data: dict) -> dict:
+    out = {
+        "run_id": run.id,
+        "run_name": run.name,
+        "created_at": run.created_at,
+        "tags": "|".join(sorted(run.tags)),
+    }
+    for key in data.get("config", []):
+        out[key] = lookup(run.config, key)
+    summary = dict(run.summary)
+    for key in data["keys"]:
+        out[key] = lookup(summary, key)
+    return out
+
+
+def fetch(name: str, api, lock: dict, refresh: bool) -> None:
+    cfg = load_config(name)
+    data = cfg["data"]
+    path = f"{data['entity']}/{data['project']}"
+    pinned = lock.get(name, {}).get("runs")
+
+    if refresh or not pinned:
+        runs = list(api.runs(path, filters=data["filters"], per_page=500))
+        ids = sorted(r.id for r in runs)
+        if pinned:
+            entered = sorted(set(ids) - set(pinned))
+            left = sorted(set(pinned) - set(ids))
+            print(f"  {name}: {len(entered)} run(s) entered, {len(left)} left")
+            for rid in entered:
+                print(f"    + {rid}")
+            for rid in left:
+                print(f"    - {rid}")
+    else:
+        runs = [api.run(f"{path}/{rid}") for rid in pinned]
+        ids = sorted(pinned)
+
+    frame = pd.DataFrame([row(r, data) for r in runs])
+    if frame.empty:
+        raise SystemExit(f"{name}: the query matched no runs")
+    sort = [c for c in data.get("config", []) if c in frame] + ["run_id"]
+    frame = frame.sort_values(sort, kind="stable").reset_index(drop=True)
+    num = frame.select_dtypes("number").columns
+    frame[num] = frame[num].round(ROUND)
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    out = DATA_DIR / f"{name}.csv"
+    frame.to_csv(out, index=False, float_format=f"%.{ROUND}f")
+    lock[name] = {"path": path, "filters": data["filters"], "runs": ids}
+    print(f"  {name}: {len(frame)} runs -> {out.relative_to(ROOT)}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("names", nargs="*", help="configs under benchmarks/ (default: all)")
+    parser.add_argument("--refresh", action="store_true", help="re-run the W&B filters")
+    args = parser.parse_args()
+
+    import wandb  # deferred so --help works without it
+
+    api = wandb.Api(timeout=60)
+    lock = yaml.safe_load(LOCK.read_text()) if LOCK.exists() else {}
+    lock = lock or {}
+    for name in args.names or all_configs():
+        fetch(name, api, lock, args.refresh)
+    LOCK.write_text(
+        "# Generated by scripts/benchmarks/fetch.py -- do not edit.\n"
+        "# The exact W&B runs behind each benchmarks/data/<name>.csv.\n"
+        + yaml.safe_dump(lock, sort_keys=True)
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

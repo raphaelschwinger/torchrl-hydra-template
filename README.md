@@ -52,6 +52,9 @@ Four derived rules:
 | DDPG | Lillicrap et al. (2016), [*Continuous control with deep reinforcement learning*](https://arxiv.org/abs/1509.02971) | [`src/algorithms/ddpg/README.md`](src/algorithms/ddpg/README.md) |
 | A2C | Mnih et al. (2016), [*Asynchronous Methods for Deep Reinforcement Learning*](https://arxiv.org/abs/1602.01783) | [`src/algorithms/a2c/README.md`](src/algorithms/a2c/README.md) |
 | PPO | Schulman et al. (2017), [*Proximal Policy Optimization Algorithms*](https://arxiv.org/abs/1707.06347) | [`src/algorithms/ppo/README.md`](src/algorithms/ppo/README.md) |
+| SAC | Haarnoja et al. (2018), [*Soft Actor-Critic Algorithms and Applications*](https://arxiv.org/abs/1812.05905) | [`src/algorithms/sac/README.md`](src/algorithms/sac/README.md) |
+| TD3 | Fujimoto, van Hoof & Meger (2018), [*Addressing Function Approximation Error in Actor-Critic Methods*](https://arxiv.org/abs/1802.09477) | [`src/algorithms/td3/README.md`](src/algorithms/td3/README.md) |
+| BRO | Nauman et al. (2024), [*Bigger, Regularized, Optimistic: scaling for compute and sample-efficient continuous control*](https://arxiv.org/abs/2405.16158) | [`src/algorithms/bro/README.md`](src/algorithms/bro/README.md) |
 | TD-MPC2 | Hansen, Su & Wang (2024), [*TD-MPC2: Scalable, Robust World Models for Continuous Control*](https://arxiv.org/abs/2310.16828) | [`src/algorithms/tdmpc2/README.md`](src/algorithms/tdmpc2/README.md) |
 | DreamerV3 | Hafner et al. (2025), [*Mastering Diverse Control Tasks through World Models*](https://www.nature.com/articles/s41586-025-08744-2) | [`src/algorithms/dreamer/README.md`](src/algorithms/dreamer/README.md) |
 | Rainbow / DER | Hessel et al. (2018), [*Rainbow: Combining Improvements in Deep Reinforcement Learning*](https://arxiv.org/abs/1710.02298); van Hasselt et al. (2019), [*When to Use Parametric Models in Reinforcement Learning?*](https://arxiv.org/abs/1906.05243) (DER) | [`src/algorithms/rainbow/README.md`](src/algorithms/rainbow/README.md) |
@@ -153,31 +156,51 @@ all protocol, never learning knobs. Runs log in a layout
 [openrlbenchmark](https://github.com/openrlbenchmark/openrlbenchmark) can
 consume directly, so algorithms are comparable on one axis. See
 [docs/evaluation.md](docs/evaluation.md) for the full protocol, the logging
-contract, and benchmark results.
+contract, and benchmark results. TD-MPC2, DreamerV3, PPO and DDPG are
+benchmarked on seven DeepMind Control tasks against published numbers, with
+per-seed curves in [`results/dmc/`](results/dmc/).
 
 ![DMC cheetah-run return](docs/figures/dmc.png)
 
-### Atari100k-3
+## Benchmark results
 
-BBF, DreamerV3 and PPO at the 100k-step budget, 5 seeds each, on the three
-Atari100k-3 test games (Assault, Bank Heist, Road Runner) and the two
-validation games (Breakout, H.E.R.O.). Atari100k-3 is the subset of Atari100k
-whose scores best predict the full 26-game median, chosen with the Atari-5
-recipe. Scores are human-normalised (Atari-5 reference scores). Bars are 95%
-stratified-bootstrap CIs from [rliable](https://github.com/google-research/rliable).
+Every number below is pulled from the
+[LatentLab/torchrl-hydra-template](https://wandb.ai/LatentLab/torchrl-hydra-template)
+W&B project and aggregated with [rliable](https://github.com/google-research/rliable)
+(Agarwal et al., 2021), as in the BRO and BBF papers: Median, IQM, Mean and
+Optimality Gap of the normalised final score, each with a 95% stratified-bootstrap
+CI (50,000 resamples), next to the performance profile (fraction of runs above a
+normalised score τ). Score is each run's final evaluation (`eval/final_return_mean`).
+Per-task numbers and the exact intervals are in the tables linked under each figure.
 
-![Atari100k-3 test results](docs/figures/atari100k3.png)
+**DeepMind Control Suite**: 6 tasks × 3 seeds, score / 1000. TD-MPC2 and
+DreamerV3 ran 500k agent steps (action repeat 2), DDPG and PPO 1M agent steps.
+DDPG's seventh task, cheetah-run, is left out because the others did not run it.
+([table](docs/figures/rliable/dmc.md))
 
-![Atari100k validation results](docs/figures/atari100k_val.png)
+![DMC rliable aggregates](docs/figures/rliable/dmc.png)
 
-The runs come from the `scripts/sweeps/*_atari100k{,_val}.yaml` sweeps.
-Regenerate both figures from W&B, or redraw them from the committed CSVs with
-`--from-csv`:
+**Atari-100k, all 26 games**: 2 seeds, human-normalised score (1.0 = human level),
+100k agent steps. ([table](docs/figures/rliable/atari100k_full.md))
 
-```shell
-uv run --no-project --with wandb --with rliable --with matplotlib --with pandas \
-    python scripts/atari100k3_figure.py
-```
+![Atari-100k rliable aggregates](docs/figures/rliable/atari100k_full.png)
+
+**Atari-100k, test games** (Assault, BankHeist, RoadRunner) and **validation games**
+(Breakout, Hero): 5 seeds each. These are small subsets, so the aggregates are
+dominated by single games (Breakout above all, where BBF scores close to 9× human)
+and are no substitute for the full suite.
+([test table](docs/figures/rliable/atari100k_test.md),
+[validation table](docs/figures/rliable/atari100k_val.md))
+
+![Atari-100k test games rliable aggregates](docs/figures/rliable/atari100k_test.png)
+![Atari-100k validation games rliable aggregates](docs/figures/rliable/atari100k_val.png)
+
+To regenerate: `uv run scripts/benchmarks/fetch.py` (the only step that talks to
+W&B; it re-reads the run IDs pinned in `benchmarks/data/wandb.lock.yml`, add
+`--refresh` to re-run each query) and then `uv run scripts/benchmarks/plot.py`,
+which renders from the committed cache alone. Each benchmark is one config,
+`benchmarks/<name>.yml`, holding its W&B query and its plot. See
+[docs/evaluation.md](docs/evaluation.md#rliable-benchmark-figures).
 
 ## Documentation
 

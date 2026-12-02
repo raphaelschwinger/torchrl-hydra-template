@@ -26,6 +26,12 @@ policy: eval             # eval | explore
 canonical_source: eval   # which stream feeds charts/episodic_return
 ```
 
+`sync_obs_norm` (default `true`, set in `none.yaml`) copies the training env's
+`VecNorm` statistics into the eval env and freezes them before every
+evaluation, so a policy trained on normalised observations is measured with
+the statistics it was trained on (SB3's `sync_envs_normalization`). It only
+reads the training env, and it is a no-op when the eval stack has no `VecNorm`.
+
 Shipped protocols: `none` (training stream only), `gym`, `ale`, `atari100k`,
 `atari100k_native`, `dmc`. Any scalar is overridable — drop back to a single
 final number with `evaluation.every_n_steps=0`.
@@ -125,6 +131,11 @@ There are two runners, that read the sweep config files:
 | `scripts/run_sweep.sh` | Queue-balanced across GPUs. For getting runs finished. |
 | `scripts/run_measured_sweep.sh` | Serial, one pinned idle GPU, thread-capped. For wall-clock, which parallelism destroys. |
 
+`scripts/sweeps/dmc_benchmark.yaml` extends the DMC side to six more tasks
+(walker-walk, walker-run, quadruped-run, finger-turn_hard, reacher-hard,
+hopper-hop) for TD-MPC2, DreamerV3 and PPO under the W&B tag `dmc-v1`;
+`dmc_benchmark_ddpg.yaml` runs DDPG on the same tasks plus cheetah-run on CPU.
+
 `scripts/sweeps/benchmarks.yaml` is the committed cross-algorithm sweep — PPO,
 BBF and DreamerV3 on Atari-100k Jamesbond, plus PPO, TD-MPC2 and DreamerV3 on
 DMC cheetah-run — at three seeds each.
@@ -203,6 +214,49 @@ so runs recorded under different evaluation protocols are silently incomparable
 the single point is back-filled across the axis. Use `--tag` to keep one
 sweep's runs together (see [Multi-GPU benchmark sweeps](#multi-gpu-benchmark-sweeps)).
 
+## rliable benchmark figures
+
+The multi-task results in the [README](../README.md#benchmark-results) come from a
+second, separate pipeline, modelled on the paper repository's figure configs
+(`raphaelschwinger/paper-template`): each figure is one config file, W&B is read
+in exactly one place, and what W&B returned is committed.
+
+```
+benchmarks/<name>.yml        the W&B query (data:) and the figure (plot:)
+  --scripts/benchmarks/fetch.py-->  benchmarks/data/<name>.csv, one row per run
+                                    benchmarks/data/wandb.lock.yml, the run IDs behind it
+  --scripts/benchmarks/plot.py-->   docs/figures/rliable/<name>.{png,md}
+```
+
+```shell
+uv run scripts/benchmarks/fetch.py                  # re-read the pinned runs (needs wandb login)
+uv run scripts/benchmarks/fetch.py dmc --refresh    # re-run one query; prints runs that entered/left
+uv run scripts/benchmarks/plot.py                   # render from the cache; no W&B access needed
+```
+
+Both are PEP 723 scripts, so `uv run` gives them their own environment and
+`rliable` never enters the training env (it needs `pandas<3`).
+
+* **Statistics.** All of it is `rliable`: `aggregate_{median,iqm,mean,optimality_gap}`
+  with `get_interval_estimates` (stratified bootstrap, 50,000 reps, 95%) and
+  `create_performance_profile` (2,000 reps). Optimality gap uses γ = 1 on the
+  normalised scale (DMC: score / 1000; Atari: human-normalised).
+* **Score.** One number per run: its final evaluation, `eval/final_return_mean`.
+  Unlike `rlops`, nothing depends on how many episodes were logged when.
+* **Run selection.** A stratified bootstrap needs the same number of runs on every
+  task for every arm. If one (arm, task, seed) was run more than once, the newest
+  finished run counts (the Atari test sweep was launched twice for BBF and
+  DreamerV3; this keeps the second launch, the same runs the paper uses). A task
+  some arm lacks is an error, unless the config sets `drop_incomplete_tasks:
+  true`, in which case it leaves the comparison and the script says so.
+* **Reproducible.** Fixed bootstrap seed and DejaVu fonts, so re-rendering an
+  unchanged cache gives a byte-identical PNG. Never hand-edit
+  `benchmarks/data/` or `docs/figures/rliable/`; change the config and re-run.
+
+To add a benchmark, write `benchmarks/<name>.yml` (copy the closest one), fetch
+with `--refresh`, read the run list it prints, plot, and embed the PNG in the
+README.
+
 ## Benchmark results
 
 Three seeds per algorithm, produced by `./scripts/run_sweep.sh --gpus 2,3
@@ -279,3 +333,44 @@ ceiling.
 Against wall-clock the ranking shifts: TD-MPC2's ~900 costs ~219 minutes per
 seed (MPPI planning dominates), DreamerV3 reaches ~775 in ~124, and PPO's ~460
 takes ~49.
+
+
+### DMC Proprio — six more tasks (`dmc-v1`)
+
+`scripts/sweeps/dmc_benchmark.yaml` and `dmc_benchmark_ddpg.yaml`, 3 seeds per
+cell, run on 8x RTX 2080 Ti in Nov 2026. TD-MPC2 and DreamerV3 ran 500k agent
+steps, PPO and DDPG 1M. Each cell is the 3-seed mean ± std of the final
+10-episode evaluation; the published reference is in brackets.
+
+| Task | TD-MPC2 (paper) | DreamerV3 (TD-MPC2 rerun) | PPO (cleanRL) | DDPG (SAC ref) |
+|:-----|:----------------|:--------------------------|:--------------|:---------------|
+| walker-walk | 978 ± 0 (979) | 942 ± 21 (878) | 348 ± 80 (393) | 973 ± 1 (957) |
+| walker-run | 810 ± 4 (820) | 545 ± 139 (514) | 118 ± 59 (126) | 786 ± 7 (635) |
+| quadruped-run | 951 ± 9 (940) | 403 ± 180 (239) | 171 ± 68 (180) | 730 ± 61 (257) |
+| finger-turn_hard | 943 ± 56 (876) | 920 ± 40 (804) | 200 ± 0 (61) | 931 ± 51 (766) |
+| reacher-hard | 976 ± 5 (914) | 957 ± 6 (856) | 370 ± 283 (444) | 906 ± 116 (928) |
+| hopper-hop | 333 ± 28 (303) | 29 ± 48 (163) | 0 ± 0 (0.5) | 308 ± 143 (70) |
+| cheetah-run | 907 ± 9 at 1M (844) | 776 ± 65 at 1M (638) | 463 ± 93 (433) | 854 ± 29 (730) |
+
+References: TD-MPC2, DreamerV3 and SAC from the per-seed CSVs in
+[nicklashansen/tdmpc2 `results/`](https://github.com/nicklashansen/tdmpc2/tree/main/results)
+(at 500k agent steps for TD-MPC2/DreamerV3, 1M for SAC; their x-axis counts
+agent steps with action repeat 2, like ours); PPO from
+[cleanRL's dm_control table](https://docs.cleanrl.dev/rl-algorithms/ppo/)
+(1M steps, training-stream return). There is no published DDPG number under
+this protocol, so SAC is shown as a reference point only. The cheetah-run row
+repeats the 1M results above.
+
+TD-MPC2 matches or beats the paper on every task. DreamerV3 does on five of six;
+on hopper-hop two of three seeds never leave the ground (1.4, 1.4, 83.7).
+PPO lands on cleanRL's numbers, which are simply low on DMC; its
+finger-turn_hard 200 is a degenerate policy scoring 1000 in the 2 of 10
+episodes where the target spawns reachable. DDPG beats the SAC reference on
+six of seven tasks (all but reacher-hard).
+
+Per-seed eval curves are in [`results/dmc/`](../results/dmc/) in the TD-MPC2
+repo's `step,reward,seed` format (`step` = agent steps), with
+`results/dmc/summary.csv` holding every run's final score and wall time.
+Measured wall time per run on one 2080 Ti: TD-MPC2 ~5.5 h (500k), DreamerV3
+~10.5 h (500k, eager fp32 — max-autotune and bf16 do not work well on Turing),
+PPO ~3 h (1M), DDPG ~7 h on CPU (1M).
