@@ -26,6 +26,12 @@ policy: eval             # eval | explore
 canonical_source: eval   # which stream feeds charts/episodic_return
 ```
 
+`sync_obs_norm` (default `true`, set in `none.yaml`) copies the training env's
+`VecNorm` statistics into the eval env and freezes them before every
+evaluation, so a policy trained on normalised observations is measured with
+the statistics it was trained on (SB3's `sync_envs_normalization`). It only
+reads the training env, and it is a no-op when the eval stack has no `VecNorm`.
+
 Shipped protocols: `none` (training stream only), `gym`, `ale`, `atari100k`,
 `atari100k_native`, `dmc`. Any scalar is overridable — drop back to a single
 final number with `evaluation.every_n_steps=0`.
@@ -207,6 +213,49 @@ so runs recorded under different evaluation protocols are silently incomparable
 — and a run whose episodes all sit at one step renders as a flat line, because
 the single point is back-filled across the axis. Use `--tag` to keep one
 sweep's runs together (see [Multi-GPU benchmark sweeps](#multi-gpu-benchmark-sweeps)).
+
+## rliable benchmark figures
+
+The multi-task results in the [README](../README.md#benchmark-results) come from a
+second, separate pipeline, modelled on the paper repository's figure configs
+(`raphaelschwinger/paper-template`): each figure is one config file, W&B is read
+in exactly one place, and what W&B returned is committed.
+
+```
+benchmarks/<name>.yml        the W&B query (data:) and the figure (plot:)
+  --scripts/benchmarks/fetch.py-->  benchmarks/data/<name>.csv, one row per run
+                                    benchmarks/data/wandb.lock.yml, the run IDs behind it
+  --scripts/benchmarks/plot.py-->   docs/figures/rliable/<name>.{png,md}
+```
+
+```shell
+uv run scripts/benchmarks/fetch.py                  # re-read the pinned runs (needs wandb login)
+uv run scripts/benchmarks/fetch.py dmc --refresh    # re-run one query; prints runs that entered/left
+uv run scripts/benchmarks/plot.py                   # render from the cache; no W&B access needed
+```
+
+Both are PEP 723 scripts, so `uv run` gives them their own environment and
+`rliable` never enters the training env (it needs `pandas<3`).
+
+* **Statistics.** All of it is `rliable`: `aggregate_{median,iqm,mean,optimality_gap}`
+  with `get_interval_estimates` (stratified bootstrap, 50,000 reps, 95%) and
+  `create_performance_profile` (2,000 reps). Optimality gap uses γ = 1 on the
+  normalised scale (DMC: score / 1000; Atari: human-normalised).
+* **Score.** One number per run: its final evaluation, `eval/final_return_mean`.
+  Unlike `rlops`, nothing depends on how many episodes were logged when.
+* **Run selection.** A stratified bootstrap needs the same number of runs on every
+  task for every arm. If one (arm, task, seed) was run more than once, the newest
+  finished run counts (the Atari test sweep was launched twice for BBF and
+  DreamerV3; this keeps the second launch, the same runs the paper uses). A task
+  some arm lacks is an error, unless the config sets `drop_incomplete_tasks:
+  true`, in which case it leaves the comparison and the script says so.
+* **Reproducible.** Fixed bootstrap seed and DejaVu fonts, so re-rendering an
+  unchanged cache gives a byte-identical PNG. Never hand-edit
+  `benchmarks/data/` or `docs/figures/rliable/`; change the config and re-run.
+
+To add a benchmark, write `benchmarks/<name>.yml` (copy the closest one), fetch
+with `--refresh`, read the run list it prints, plot, and embed the PNG in the
+README.
 
 ## Benchmark results
 

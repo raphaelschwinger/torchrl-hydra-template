@@ -18,7 +18,11 @@ Implemented experiments:
 | DDPG      | DMC cheetah-run | `experiment=ddpg/dmc`        |
 | A2C       | HalfCheetah-v4 | `experiment=a2c/gym`          |
 | PPO       | DMC cheetah-run | `experiment=ppo/dmc`         |
+| PPO       | DMC cheetah-run (DMC100k) | `experiment=ppo/dmc100k` |
 | PPO       | ALE/Jamesbond-v5 (Atari-100k) | `experiment=ppo/ale` |
+| SAC       | dmc cheetah-run (DMC100k) | `experiment=sac/dmc`  |
+| TD3       | dmc cheetah-run (DMC100k) | `experiment=td3/dmc`  |
+| BRO       | dmc cheetah-run (DMC100k) | `experiment=bro/dmc`  |
 | TD-MPC2   | dmc cheetah-run | `experiment=tdmpc2/dmc`      |
 | DreamerV3 | ALE/Jamesbond-v5<br>(Atari100k) | `experiment=dreamer/atari100k` |
 | DreamerV3 | DMC cheetah-run<br>(proprio) | `experiment=dreamer/dmc` |
@@ -35,6 +39,12 @@ the tables there, they are `rlops` output. `--full` raises rliable's
 Stratified Bootstrap CI rep counts from openrlbenchmark's 10-rep quick-test
 default to its own recommended values — omit it only for a fast layout
 preview, never for a figure that ships.
+
+Multi-task results (DMC 6 tasks, Atari-100k 26 games and its test/validation
+subsets) are separate: rliable figures embedded in **README.md → Benchmark
+results**, built by `scripts/benchmarks/{fetch,plot}.py` from one config per
+benchmark in `benchmarks/`. When a new sweep lands on W&B, add or extend a
+config there rather than hand-writing numbers into the README.
 
 **Experiments are named after the benchmark, not the task.** The table shows
 each experiment's *default* task; every environment config exposes a single
@@ -118,7 +128,7 @@ with `configs/algorithm/dreamer.yaml`.
    nested configs become real callables. Plain `OmegaConf.to_container` + `**kwargs`
    would pass dicts instead of partials.
 
-   *Exception (TD-MPC2 precedent):* when subnetworks are architecturally coupled
+   *Exception (TD-MPC2 precedent, also SAC/BRO):* when subnetworks are architecturally coupled
    (shared latent dims, checkpoint-compatibility pins parameter names), factories
    add failure modes without research payoff. Then architecture knobs are plain
    scalar kwargs and the model/buffer are built inside `setup()` — document the
@@ -370,14 +380,16 @@ transforms:
   - _target_: torchrl.envs.transforms.FrameSkipTransform  # action repeat 2
     frame_skip: 2
   - _target_: torchrl.envs.transforms.CatTensors          # flatten dict obs -> "observation"
-    out_key: observation    # no in_keys: every obs key, sorted, so any domain works
+    in_keys: null   # all dm_control observation keys
+    out_key: observation
   # ... (DoubleToFloat, InitTracker, StepCounter, RewardSum)
 ```
 
 The factory in `src/environments/factory.py` supports **gymnasium** (`GymEnv`)
 and **dm_control** (`DMControlEnv`). dm_control observations are dicts; use
-`CatTensors` to flatten them into a single `observation` key (alphabetical
-`in_keys` order matches the upstream TD-MPC2 concatenation). For >1 `num_envs`,
+`CatTensors` with `in_keys: null` to flatten every observation key into a
+single `observation` vector (keys sorted alphabetically), so the one stack covers
+all 28 DMC tasks; a hard-coded key list crashes on finger, quadruped, walker, etc. For >1 `num_envs`,
 workers run on CPU (`ParallelEnv` with `mp_start_method="spawn"`).
 
 ## Evaluation
@@ -703,6 +715,11 @@ python scripts/update_algo_results.py              # refresh algo README benchma
 # Every run is tagged with the pinned card's name (e.g. RTX5090) automatically.
 GPU=2 ./scripts/run_measured_sweep.sh --sweep scripts/sweeps/dreamer_optimisations_ablation.yaml
 
+# slurm/submit.sh: the same sweep format, one preemptible Slurm job per
+# (run, seed) on the vcai cluster (see slurm/README.md). Venv and compile
+# caches live per node in /scratch/node-cache/$UID.
+slurm/submit.sh --dry-run                     # full Atari-100k, BBF + DreamerV3, 104 jobs
+
 # Comparison figures + rliable, via openrlbenchmark's own rlops CLI.
 # First run builds an isolated .venv-openrlbenchmark; output in logs/analysis/.
 # Plotted on charts/eval_episodic_return so every algorithm in a figure shows
@@ -711,6 +728,14 @@ GPU=2 ./scripts/run_measured_sweep.sh --sweep scripts/sweeps/dreamer_optimisatio
 ./scripts/make_figures.sh                          # every group, tag `template`
 ./scripts/make_figures.sh --group atari100k        # one comparison group
 ./scripts/make_figures.sh --tag template-v2 --full --publish   # regenerate docs/evaluation.md figures
+
+# rliable multi-task figures for the README (Median/IQM/Mean/Optimality Gap + performance
+# profile). benchmarks/<name>.yml = W&B query + plot. fetch.py is the ONLY step that talks
+# to W&B and writes the committed cache benchmarks/data/ (+ wandb.lock.yml run IDs);
+# plot.py renders docs/figures/rliable/<name>.{png,md} from the cache alone.
+# Never hand-edit either output; see docs/evaluation.md#rliable-benchmark-figures.
+uv run scripts/benchmarks/fetch.py [name] [--refresh]
+uv run scripts/benchmarks/plot.py [name]
 pytest tests/test_smoke.py -v
 
 # Evaluate an official TD-MPC2 checkpoint (see src/algorithms/tdmpc2/README.md):

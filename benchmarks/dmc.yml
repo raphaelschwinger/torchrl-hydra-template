@@ -1,0 +1,44 @@
+# DeepMind Control Suite: the `dmc-v1` sweep (3 seeds per algorithm x task).
+#
+#   uv run scripts/benchmarks/fetch.py dmc --refresh   # re-run the query below
+#   uv run scripts/benchmarks/plot.py dmc              # redraw from the cache
+#
+# Budgets differ by algorithm and are part of each arm's label: TD-MPC2 and
+# DreamerV3 ran 500k agent steps (1M env frames, action repeat 2), PPO and DDPG
+# 1M agent steps. DDPG also ran cheetah-run; the other three did not, so
+# cheetah-run is left out of the comparison (`drop_incomplete_tasks`).
+#
+# Score: `eval/final_return_mean`, the final evaluation's mean return.
+# Normalised by DMC's maximum episode return of 1000, as in BRO / TD-MPC2.
+
+data:
+  entity: LatentLab
+  project: torchrl-hydra-template
+  filters:
+    state: finished
+    tags: {$in: [dmc-v1]}
+    config.exp_name: {$in: [tdmpc2, dreamer, ppo, ddpg]}
+  config: [exp_name, env_id, seed, trainer.total_frames, environment.action_repeat]
+  keys: [eval/final_return_mean, eval/final_return_std]
+
+plot:
+  title: DeepMind Control Suite
+  unit: score / 1000
+  columns: {arm: exp_name, task: env_id, seed: seed, score: eval/final_return_mean}
+  seeds: 3
+  drop_incomplete_tasks: true
+  normalisation: {kind: range, low: 0, high: 1000}
+  tasks:
+    - {id: cheetah-run}
+    - {id: finger-turn_hard, label: finger-turn-hard}
+    - {id: hopper-hop}
+    - {id: quadruped-run}
+    - {id: reacher-hard}
+    - {id: walker-run}
+    - {id: walker-walk}
+  arms:
+    - {label: "TD-MPC2 (500k)", color: blue, match: {exp_name: tdmpc2}}
+    - {label: "DreamerV3 (500k)", color: orange, match: {exp_name: dreamer}}
+    - {label: "DDPG (1M)", color: green, match: {exp_name: ddpg}}
+    - {label: "PPO (1M)", color: purple, match: {exp_name: ppo}}
+  bootstrap: {reps: 50000, profile_reps: 2000, ci: 0.95, seed: 0}

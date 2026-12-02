@@ -1,0 +1,68 @@
+# DreamerV3 algorithmic-lever rows (appendix figure), re-run on current code after
+# the replay-buffer fix (8351b70). Same all-off runtime settings as the baseline of
+# dreamer_engineering_ablation.yaml, which serves as their baseline. 5 seeds per row.
+#   GPU=0 ./scripts/run_measured_sweep.sh --sweep scripts/sweeps/dreamer_algorithmic_ablation.yaml
+common:
+  tag: dreamer-alg
+  seeds:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  total_frames: 100000
+  overrides:
+  - environment.task=Jamesbond
+  - checkpoint.enabled=false
+  - trainer.log_every_n_steps=1000
+  - trainer.num_envs=1
+  - algorithm.world_model_video_log_every=0
+  - algorithm.agent_video_log_every=0
+  - algorithm.buffer_config.storage_device=cpu
+runs:
+  train_ratio256:
+    label: Train ratio 256
+    axis: ''
+    semantics_preserving: true
+    seeds:
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+    experiment: dreamer/atari100k
+    overrides:
+    - exp_name=dreamer_alg_train_ratio256
+    - algorithm.dreamer_config.compile=false
+    - algorithm.dreamer_config.perf.amp=off
+    - algorithm.dreamer_config.perf.static_pad=false
+    - algorithm.dreamer_config.perf.dedup_value=false
+    - algorithm.dreamer_config.perf.cudnn_benchmark=false
+    - algorithm.dreamer_config.perf.tf32=false
+    - algorithm.dreamer_config.perf.foreach_laprop=false
+    - algorithm.dreamer_config.perf.channels_last=false
+    - algorithm.buffer_config.pin_memory=false
+    - algorithm.train_ratio=256
+  batch8:
+    label: Replay batch 8
+    axis: ''
+    semantics_preserving: true
+    seeds:
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+    experiment: dreamer/atari100k
+    overrides:
+    - exp_name=dreamer_alg_batch8
+    - algorithm.dreamer_config.compile=false
+    - algorithm.dreamer_config.perf.amp=off
+    - algorithm.dreamer_config.perf.static_pad=false
+    - algorithm.dreamer_config.perf.dedup_value=false
+    - algorithm.dreamer_config.perf.cudnn_benchmark=false
+    - algorithm.dreamer_config.perf.tf32=false
+    - algorithm.dreamer_config.perf.foreach_laprop=false
+    - algorithm.dreamer_config.perf.channels_last=false
+    - algorithm.buffer_config.pin_memory=false
+    - algorithm.buffer_config.batch_size=8
