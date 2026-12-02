@@ -17,6 +17,7 @@ Implemented experiments:
 | DDPG      | HalfCheetah-v4 | `experiment=ddpg/gym`         |
 | A2C       | HalfCheetah-v4 | `experiment=a2c/gym`          |
 | PPO       | DMC cheetah-run | `experiment=ppo/dmc`         |
+| PPO       | DMC cheetah-run (DMC100k) | `experiment=ppo/dmc100k` |
 | PPO       | ALE/Jamesbond-v5 (Atari-100k) | `experiment=ppo/ale` |
 | SAC       | dmc cheetah-run (DMC100k) | `experiment=sac/dmc`  |
 | TD3       | dmc cheetah-run (DMC100k) | `experiment=td3/dmc`  |
