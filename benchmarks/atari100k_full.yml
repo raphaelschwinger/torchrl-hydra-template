@@ -1,0 +1,64 @@
+# Atari-100k, all 26 games (`full-atari100k` sweep on SLURM, 2 seeds).
+#
+#   uv run scripts/benchmarks/fetch.py atari100k_full --refresh
+#   uv run scripts/benchmarks/plot.py atari100k_full
+#
+# Runs were relaunched in rounds (`restart0`..`restart2`); where one
+# (arm, game, seed) has several finished runs, the newest counts. Games that do
+# not yet have both seeds for both arms are left out and the title says how many
+# remain, so this figure fills in as the sweep completes.
+# Score: `eval/final_return_mean`; human-normalised (1.0 = human level).
+
+data:
+  entity: LatentLab
+  project: torchrl-hydra-template
+  filters:
+    state: finished
+    tags: {$in: [full-atari100k]}
+    config.trainer.total_frames: 100000
+    config.exp_name: {$in: [bbf_full, dreamer_full]}
+  config: [exp_name, env_id, seed, trainer.total_frames]
+  keys: [eval/final_return_mean, eval/final_return_std]
+
+plot:
+  title: Atari-100k
+  seeds: 2
+  unit: human-normalised score
+  columns: {arm: exp_name, task: env_id, seed: seed, score: eval/final_return_mean}
+  drop_incomplete_tasks: true
+  normalisation: {kind: reference}
+  bootstrap: {reps: 50000, profile_reps: 2000, ci: 0.95, seed: 0}
+  profile_max: 2.0
+  arms:
+    - {label: "BBF (RR2)", color: blue, match: {exp_name: bbf_full}}
+    - {label: DreamerV3, color: orange, match: {exp_name: dreamer_full}}
+  # Random / human reference scores for the 26 Atari-100k games (the table
+  # used by DER, rliable and BBF). A game is plotted only when every arm has
+  # `seeds` runs on it (`drop_incomplete_tasks`).
+  tasks:
+    - {id: Alien-v5, random: 227.8, human: 7127.7}
+    - {id: Amidar-v5, random: 5.8, human: 1719.5}
+    - {id: Assault-v5, random: 222.4, human: 742.0}
+    - {id: Asterix-v5, random: 210.0, human: 8503.3}
+    - {id: BankHeist-v5, random: 14.2, human: 753.1}
+    - {id: BattleZone-v5, random: 2360.0, human: 37187.5}
+    - {id: Boxing-v5, random: 0.1, human: 12.1}
+    - {id: Breakout-v5, random: 1.7, human: 30.5}
+    - {id: ChopperCommand-v5, random: 811.0, human: 7387.8}
+    - {id: CrazyClimber-v5, random: 10780.5, human: 35829.4}
+    - {id: DemonAttack-v5, random: 152.1, human: 1971.0}
+    - {id: Freeway-v5, random: 0.0, human: 29.6}
+    - {id: Frostbite-v5, random: 65.2, human: 4334.7}
+    - {id: Gopher-v5, random: 257.6, human: 2412.5}
+    - {id: Hero-v5, random: 1027.0, human: 30826.4}
+    - {id: Jamesbond-v5, random: 29.0, human: 302.8}
+    - {id: Kangaroo-v5, random: 52.0, human: 3035.0}
+    - {id: Krull-v5, random: 1598.0, human: 2665.5}
+    - {id: KungFuMaster-v5, random: 258.5, human: 22736.3}
+    - {id: MsPacman-v5, random: 307.3, human: 6951.6}
+    - {id: Pong-v5, random: -20.7, human: 14.6}
+    - {id: PrivateEye-v5, random: 24.9, human: 69571.3}
+    - {id: Qbert-v5, random: 163.9, human: 13455.0}
+    - {id: RoadRunner-v5, random: 11.5, human: 7845.0}
+    - {id: Seaquest-v5, random: 68.4, human: 42054.7}
+    - {id: UpNDown-v5, random: 533.4, human: 11693.2}
