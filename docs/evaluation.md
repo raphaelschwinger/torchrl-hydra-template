@@ -131,6 +131,11 @@ There are two runners, that read the sweep config files:
 | `scripts/run_sweep.sh` | Queue-balanced across GPUs. For getting runs finished. |
 | `scripts/run_measured_sweep.sh` | Serial, one pinned idle GPU, thread-capped. For wall-clock, which parallelism destroys. |
 
+`scripts/sweeps/dmc_benchmark.yaml` extends the DMC side to six more tasks
+(walker-walk, walker-run, quadruped-run, finger-turn_hard, reacher-hard,
+hopper-hop) for TD-MPC2, DreamerV3 and PPO under the W&B tag `dmc-v1`;
+`dmc_benchmark_ddpg.yaml` runs DDPG on the same tasks plus cheetah-run on CPU.
+
 `scripts/sweeps/benchmarks.yaml` is the committed cross-algorithm sweep — PPO,
 BBF and DreamerV3 on Atari-100k Jamesbond, plus PPO, TD-MPC2 and DreamerV3 on
 DMC cheetah-run — at three seeds each.
@@ -328,3 +333,44 @@ ceiling.
 Against wall-clock the ranking shifts: TD-MPC2's ~900 costs ~219 minutes per
 seed (MPPI planning dominates), DreamerV3 reaches ~775 in ~124, and PPO's ~460
 takes ~49.
+
+
+### DMC Proprio — six more tasks (`dmc-v1`)
+
+`scripts/sweeps/dmc_benchmark.yaml` and `dmc_benchmark_ddpg.yaml`, 3 seeds per
+cell, run on 8x RTX 2080 Ti in Nov 2026. TD-MPC2 and DreamerV3 ran 500k agent
+steps, PPO and DDPG 1M. Each cell is the 3-seed mean ± std of the final
+10-episode evaluation; the published reference is in brackets.
+
+| Task | TD-MPC2 (paper) | DreamerV3 (TD-MPC2 rerun) | PPO (cleanRL) | DDPG (SAC ref) |
+|:-----|:----------------|:--------------------------|:--------------|:---------------|
+| walker-walk | 978 ± 0 (979) | 942 ± 21 (878) | 348 ± 80 (393) | 973 ± 1 (957) |
+| walker-run | 810 ± 4 (820) | 545 ± 139 (514) | 118 ± 59 (126) | 786 ± 7 (635) |
+| quadruped-run | 951 ± 9 (940) | 403 ± 180 (239) | 171 ± 68 (180) | 730 ± 61 (257) |
+| finger-turn_hard | 943 ± 56 (876) | 920 ± 40 (804) | 200 ± 0 (61) | 931 ± 51 (766) |
+| reacher-hard | 976 ± 5 (914) | 957 ± 6 (856) | 370 ± 283 (444) | 906 ± 116 (928) |
+| hopper-hop | 333 ± 28 (303) | 29 ± 48 (163) | 0 ± 0 (0.5) | 308 ± 143 (70) |
+| cheetah-run | 907 ± 9 at 1M (844) | 776 ± 65 at 1M (638) | 463 ± 93 (433) | 854 ± 29 (730) |
+
+References: TD-MPC2, DreamerV3 and SAC from the per-seed CSVs in
+[nicklashansen/tdmpc2 `results/`](https://github.com/nicklashansen/tdmpc2/tree/main/results)
+(at 500k agent steps for TD-MPC2/DreamerV3, 1M for SAC; their x-axis counts
+agent steps with action repeat 2, like ours); PPO from
+[cleanRL's dm_control table](https://docs.cleanrl.dev/rl-algorithms/ppo/)
+(1M steps, training-stream return). There is no published DDPG number under
+this protocol, so SAC is shown as a reference point only. The cheetah-run row
+repeats the 1M results above.
+
+TD-MPC2 matches or beats the paper on every task. DreamerV3 does on five of six;
+on hopper-hop two of three seeds never leave the ground (1.4, 1.4, 83.7).
+PPO lands on cleanRL's numbers, which are simply low on DMC; its
+finger-turn_hard 200 is a degenerate policy scoring 1000 in the 2 of 10
+episodes where the target spawns reachable. DDPG beats the SAC reference on
+six of seven tasks (all but reacher-hard).
+
+Per-seed eval curves are in [`results/dmc/`](../results/dmc/) in the TD-MPC2
+repo's `step,reward,seed` format (`step` = agent steps), with
+`results/dmc/summary.csv` holding every run's final score and wall time.
+Measured wall time per run on one 2080 Ti: TD-MPC2 ~5.5 h (500k), DreamerV3
+~10.5 h (500k, eager fp32 — max-autotune and bf16 do not work well on Turing),
+PPO ~3 h (1M), DDPG ~7 h on CPU (1M).

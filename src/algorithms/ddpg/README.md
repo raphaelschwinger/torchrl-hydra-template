@@ -46,9 +46,11 @@ value. Learning uses a replay buffer and slowly moving target networks.
 | Algorithm | [`ddpg.py`](ddpg.py) |
 | HPs | [`configs/algorithm/ddpg.yaml`](../../../configs/algorithm/ddpg.yaml) |
 | Experiment | [`configs/experiment/ddpg/gym.yaml`](../../../configs/experiment/ddpg/gym.yaml) |
+| Experiment: DMC | [`configs/experiment/ddpg/dmc.yaml`](../../../configs/experiment/ddpg/dmc.yaml) |
 
 ```shell
 python src/train.py experiment=ddpg/gym
+python src/train.py experiment=ddpg/dmc environment.task=walker-walk
 ```
 
 ### Mapping pseudocode → code
@@ -65,6 +67,8 @@ python src/train.py experiment=ddpg/gym
 Reference implementation: [torchrl SOTA DDPG](https://github.com/pytorch/rl/blob/main/sota-implementations/ddpg/ddpg.py).
 
 ## Experimental results
+
+**DMC benchmark (`dmc-v1`).** DDPG (`experiment=ddpg/dmc`, CPU) at 1M agent steps, 3 seeds: cheetah-run 854, walker-walk 973, walker-run 786, quadruped-run 730, finger-turn_hard 931, reacher-hard 906, hopper-hop 308. Full table with published references: [docs/evaluation.md](../../../docs/evaluation.md#dmc-proprio--six-more-tasks-dmc-v1); per-seed curves in [`results/dmc/ddpg/`](../../../results/dmc/ddpg/).
 
 **Live W&B table (canonical):** [LatentLab/torchrl-hydra-template — Table](https://wandb.ai/LatentLab/torchrl-hydra-template/table)
 

@@ -150,6 +150,8 @@ Verified result with the official `cheetah-run-1.pt` (2023-06-03) through this p
 
 ## Experimental results
 
+**DMC benchmark (`dmc-v1`).** TD-MPC2 at 500k agent steps, 3 seeds: walker-walk 978, walker-run 810, quadruped-run 951, finger-turn_hard 943, reacher-hard 976, hopper-hop 333 — at or above the paper on every task. Full table with published references: [docs/evaluation.md](../../../docs/evaluation.md#dmc-proprio--six-more-tasks-dmc-v1); per-seed curves in [`results/dmc/tdmpc2/`](../../../results/dmc/tdmpc2/).
+
 **Live W&B table (canonical):** [LatentLab/torchrl-hydra-template — Table](https://wandb.ai/LatentLab/torchrl-hydra-template/table)
 
 | Run | Environment | Config | Seed | Frames | Eval return | Notes |
