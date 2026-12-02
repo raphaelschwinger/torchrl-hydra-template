@@ -157,6 +157,46 @@ contract, and benchmark results.
 
 ![DMC cheetah-run return](docs/figures/dmc.png)
 
+## Benchmark results
+
+Every number below is pulled from the
+[LatentLab/torchrl-hydra-template](https://wandb.ai/LatentLab/torchrl-hydra-template)
+W&B project and aggregated with [rliable](https://github.com/google-research/rliable)
+(Agarwal et al., 2021), as in the BRO and BBF papers: Median, IQM, Mean and
+Optimality Gap of the normalised final score, each with a 95% stratified-bootstrap
+CI (50,000 resamples), next to the performance profile (fraction of runs above a
+normalised score τ). Score is each run's final evaluation (`eval/final_return_mean`).
+Per-task numbers and the exact intervals are in the tables linked under each figure.
+
+**DeepMind Control Suite**: 6 tasks × 3 seeds, score / 1000. TD-MPC2 and
+DreamerV3 ran 500k agent steps (action repeat 2), DDPG and PPO 1M agent steps.
+DDPG's seventh task, cheetah-run, is left out because the others did not run it.
+([table](docs/figures/rliable/dmc.md))
+
+![DMC rliable aggregates](docs/figures/rliable/dmc.png)
+
+**Atari-100k, all 26 games**: 2 seeds, human-normalised score (1.0 = human level),
+100k agent steps. ([table](docs/figures/rliable/atari100k_full.md))
+
+![Atari-100k rliable aggregates](docs/figures/rliable/atari100k_full.png)
+
+**Atari-100k, test games** (Assault, BankHeist, RoadRunner) and **validation games**
+(Breakout, Hero): 5 seeds each. These are small subsets, so the aggregates are
+dominated by single games (Breakout above all, where BBF scores close to 9× human)
+and are no substitute for the full suite.
+([test table](docs/figures/rliable/atari100k_test.md),
+[validation table](docs/figures/rliable/atari100k_val.md))
+
+![Atari-100k test games rliable aggregates](docs/figures/rliable/atari100k_test.png)
+![Atari-100k validation games rliable aggregates](docs/figures/rliable/atari100k_val.png)
+
+To regenerate: `uv run scripts/benchmarks/fetch.py` (the only step that talks to
+W&B; it re-reads the run IDs pinned in `benchmarks/data/wandb.lock.yml`, add
+`--refresh` to re-run each query) and then `uv run scripts/benchmarks/plot.py`,
+which renders from the committed cache alone. Each benchmark is one config,
+`benchmarks/<name>.yml`, holding its W&B query and its plot. See
+[docs/evaluation.md](docs/evaluation.md#rliable-benchmark-figures).
+
 ## Documentation
 
 | Doc | Covers |

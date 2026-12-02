@@ -21,7 +21,7 @@ data:
   keys: [eval/final_return_mean, eval/final_return_std]
 
 plot:
-  title: Atari-100k
+  title: Atari-100k, all games
   seeds: 2
   unit: human-normalised score
   columns: {arm: exp_name, task: env_id, seed: seed, score: eval/final_return_mean}

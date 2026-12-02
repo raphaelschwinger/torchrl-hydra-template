@@ -35,6 +35,12 @@ Stratified Bootstrap CI rep counts from openrlbenchmark's 10-rep quick-test
 default to its own recommended values — omit it only for a fast layout
 preview, never for a figure that ships.
 
+Multi-task results (DMC 6 tasks, Atari-100k 26 games and its test/validation
+subsets) are separate: rliable figures embedded in **README.md → Benchmark
+results**, built by `scripts/benchmarks/{fetch,plot}.py` from one config per
+benchmark in `benchmarks/`. When a new sweep lands on W&B, add or extend a
+config there rather than hand-writing numbers into the README.
+
 **Experiments are named after the benchmark, not the task.** The table shows
 each experiment's *default* task; every environment config exposes a single
 `task` key, so any other task is one override:
@@ -710,6 +716,14 @@ GPU=2 ./scripts/run_measured_sweep.sh --sweep scripts/sweeps/dreamer_optimisatio
 ./scripts/make_figures.sh                          # every group, tag `template`
 ./scripts/make_figures.sh --group atari100k        # one comparison group
 ./scripts/make_figures.sh --tag template-v2 --full --publish   # regenerate docs/evaluation.md figures
+
+# rliable multi-task figures for the README (Median/IQM/Mean/Optimality Gap + performance
+# profile). benchmarks/<name>.yml = W&B query + plot. fetch.py is the ONLY step that talks
+# to W&B and writes the committed cache benchmarks/data/ (+ wandb.lock.yml run IDs);
+# plot.py renders docs/figures/rliable/<name>.{png,md} from the cache alone.
+# Never hand-edit either output; see docs/evaluation.md#rliable-benchmark-figures.
+uv run scripts/benchmarks/fetch.py [name] [--refresh]
+uv run scripts/benchmarks/plot.py [name]
 pytest tests/test_smoke.py -v
 
 # Evaluate an official TD-MPC2 checkpoint (see src/algorithms/tdmpc2/README.md):

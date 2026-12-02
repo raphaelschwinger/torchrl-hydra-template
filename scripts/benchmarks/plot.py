@@ -248,11 +248,11 @@ def render(name: str, cfg: dict, raw: dict, tasks: list[dict]) -> tuple[dict, di
     ax.set_title("Performance profile", fontsize=10)
     ax.set_xlabel(f"{unit} τ")
     ax.set_ylabel("fraction of runs with score > τ")
-    ax.legend(loc="lower left", fontsize=7.5, frameon=False)
+    ax.legend(loc="upper right", fontsize=7.5, framealpha=0.85, edgecolor="none")
 
     seeds = plot["seeds"]
     fig.suptitle(
-        f"{plot['title']}: {len(tasks)} task(s) x {seeds} seed(s)", fontsize=11, fontweight="bold"
+        f"{plot['title']}: {len(tasks)} tasks × {seeds} seeds", fontsize=11, fontweight="bold"
     )
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT_DIR / f"{name}.png", dpi=150, metadata={"Software": None})
