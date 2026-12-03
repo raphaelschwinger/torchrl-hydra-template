@@ -1,0 +1,153 @@
+# DreamerV3 on the full 26-game Atari-100k suite, 2 seeds each, at the
+# published reference settings (every runtime tweak off), as the paired
+# baseline of slurm/sweeps/dreamer_atari100k_full.yaml (review finding AR-002).
+# Pinned to the commit of those fast runs (547dc9e) so the two arms differ only
+# in the runtime settings; seeds 1-2 pair with the fast arm's seeds 1-2.
+# The overrides match `dreamer_baseline` of scripts/sweeps/atari_ar002_parity.yaml.
+#
+#   slurm/submit.sh --sweep slurm/sweeps/dreamer_atari100k_full_baseline.yaml --gres gpu:b200_2g.45gb:1
+
+common:
+  tag: full-atari100k-baseline
+  seeds: [1, 2]
+  total_frames: 100_000
+  overrides:
+    # Same evaluation as the fast arm: only the final 100-episode evaluation.
+    - evaluation.every_n_steps=0
+    - exp_name=dreamer_full_baseline
+    - trainer.num_envs=1
+    - trainer.log_every_n_steps=1000
+    - checkpoint.enabled=false
+    - algorithm.world_model_video_log_every=0
+    - algorithm.agent_video_log_every=0
+    # Reference settings: every runtime tweak off.
+    - algorithm.buffer_config.storage_device=cpu
+    - algorithm.buffer_config.pin_memory=false
+    - algorithm.dreamer_config.compile=false
+    - algorithm.dreamer_config.perf.amp=off
+    - algorithm.dreamer_config.perf.static_pad=false
+    - algorithm.dreamer_config.perf.dedup_value=false
+    - algorithm.dreamer_config.perf.cudnn_benchmark=false
+    - algorithm.dreamer_config.perf.tf32=false
+    - algorithm.dreamer_config.perf.foreach_laprop=false
+    - algorithm.dreamer_config.perf.channels_last=false
+  smoke_overrides:
+    - evaluation.every_n_steps=0
+    - evaluation.final_num_episodes=2
+    - trainer.total_frames=20
+    - trainer.log_every_n_steps=10
+    - model.deter=64
+    - model.hidden=64
+    - model.discrete=8
+    - model.depth=8
+    - model.units=64
+    - algorithm.buffer_config.batch_size=16
+    - algorithm.buffer_config.batch_length=8
+    - algorithm.buffer_config.max_size=500
+    # compile off for smoke
+    - algorithm.dreamer_config.imag_horizon=3
+
+runs:
+  dreamer_alien:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Alien]
+
+  dreamer_amidar:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Amidar]
+
+  dreamer_assault:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Assault]
+
+  dreamer_asterix:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Asterix]
+
+  dreamer_bank_heist:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=BankHeist]
+
+  dreamer_battle_zone:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=BattleZone]
+
+  dreamer_boxing:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Boxing]
+
+  dreamer_breakout:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Breakout]
+
+  dreamer_chopper_command:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=ChopperCommand]
+
+  dreamer_crazy_climber:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=CrazyClimber]
+
+  dreamer_demon_attack:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=DemonAttack]
+
+  dreamer_freeway:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Freeway]
+
+  dreamer_frostbite:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Frostbite]
+
+  dreamer_gopher:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Gopher]
+
+  dreamer_hero:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Hero]
+
+  dreamer_jamesbond:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Jamesbond]
+
+  dreamer_kangaroo:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Kangaroo]
+
+  dreamer_krull:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Krull]
+
+  dreamer_kung_fu_master:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=KungFuMaster]
+
+  dreamer_ms_pacman:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=MsPacman]
+
+  dreamer_pong:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Pong]
+
+  dreamer_private_eye:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=PrivateEye]
+
+  dreamer_qbert:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Qbert]
+
+  dreamer_road_runner:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=RoadRunner]
+
+  dreamer_seaquest:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Seaquest]
+
+  dreamer_up_n_down:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=UpNDown]
