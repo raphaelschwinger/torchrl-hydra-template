@@ -428,7 +428,7 @@ record** — add new keys there first, then override in the benchmark files:
 | `policy` | `eval` -> `get_policy()`, `explore` -> `get_explore_policy()` |
 | `canonical_source` | `train` or `eval`; which stream feeds `charts/episodic_return` |
 | `seed` | eval env seed base; the *n*th eval point seeds with `seed + n` |
-| `summary_window` | episodes averaged for `eval/final_return_mean` (default 100) |
+| `summary_window` | episodes averaged for `eval/final_return_mean` (default 100; `dmc`: 10, the final evaluation alone, since a short eval-canonical run must not average its learning curve) |
 | `summary_max_step` | ignore canonical episodes past this agent step (`null` = whole run); `src/eval.py` forces it to `null` when not training, since a standalone eval logs every episode at the checkpoint's step and the cutoff would discard all of them |
 
 Shipped: `none`, `gym`, `ale`, `atari100k`, `atari100k_native`, `dmc`.
