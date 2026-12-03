@@ -16,3 +16,8 @@ every_n_steps: 10_000
 num_episodes: 10
 final_num_episodes: 10
 canonical_source: eval
+# Report the final evaluation alone. The default window of 100 would also take
+# the periodic evaluations: a 50k-step DMC100k run logs 6 x 10 eval episodes
+# (10k ... 50k), so `eval/final_return_mean` would average most of the learning
+# curve. Long runs may widen it deliberately (experiment/ppo/dmc.yaml).
+summary_window: 10

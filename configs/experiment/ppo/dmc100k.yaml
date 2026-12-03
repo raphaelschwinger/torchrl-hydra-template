@@ -18,6 +18,12 @@ defaults:
 # (exp_name, env_id) key.
 exp_name: ppo_dmc100k
 
+# ppo/dmc widens the summary to the last 100 eval episodes (the last 10% of its
+# 1M-step run). At 50k agent steps that would average the whole run, so report
+# the 10-episode final evaluation, as evaluation/dmc.yaml does.
+evaluation:
+  summary_window: 10
+
 environment:
   task: cheetah-run
   action_repeat: 2

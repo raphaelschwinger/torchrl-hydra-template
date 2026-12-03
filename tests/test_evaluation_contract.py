@@ -389,6 +389,36 @@ def test_eval_entry_point_does_not_clobber_training_sidecar():
     assert cfg.logger[0].run_id_file is None
 
 
+@pytest.mark.parametrize("experiment", EXPERIMENTS)
+def test_summary_window_stays_at_the_end_of_training(experiment: str):
+    """`eval/final_return_mean` must summarize the end of training.
+
+    With an eval-canonical stream, a window larger than the final evaluation
+    reaches back into periodic evaluations. That is acceptable for the last
+    10% of a long run (openrlbenchmark's rule), not for a short budget, where
+    it would average most of the learning curve (DMC100k: 60 episodes from
+    10k to 50k steps under the old default of 100).
+    """
+    cfg = _compose_resolved(experiment)
+    ev = cfg.evaluation
+    final = int(ev.get("final_num_episodes", 0) or 0)
+    window = int(ev.get("summary_window", 100) or 100)
+    if ev.canonical_source != "eval" or final <= 0 or window <= final:
+        return
+    every = int(ev.get("every_n_steps", 0) or 0)
+    per_point = int(ev.get("num_episodes", 0) or 0)
+    if every <= 0 or per_point <= 0:
+        return
+    points_back = -(-(window - final) // per_point)  # ceil
+    span = points_back * every
+    budget = int(cfg.trainer.total_frames)
+    assert span <= 0.1 * budget, (
+        f"{experiment}: summary_window={window} averages eval episodes from the last "
+        f"{span} of {budget} agent steps; set evaluation.summary_window to "
+        f"final_num_episodes ({final})"
+    )
+
+
 def test_summary_respects_window_and_cutoff():
     trainer, _ = _tiny_dqn_trainer([])
     trainer._canonical_episodes = [(100, 1.0), (200, 2.0), (300, 3.0), (400, 4.0)]
