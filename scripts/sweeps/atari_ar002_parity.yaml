@@ -1,0 +1,107 @@
+# James Bond paired non-inferiority sweep. See docs/atari_ar002_parity.md.
+common:
+  tag: ar002-atari-parity
+  seeds:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  - 7
+  - 8
+  - 9
+  - 10
+  - 11
+  - 12
+  - 13
+  - 14
+  - 15
+  total_frames: 100000
+  overrides:
+  - environment.task=Jamesbond
+  - checkpoint.enabled=false
+  - trainer.log_every_n_steps=1000
+  - trainer.num_envs=1
+runs:
+  bbf_baseline:
+    experiment: bbf/atari100k
+    overrides:
+    - algorithm.compile=false
+    - algorithm.amp=false
+    - algorithm.channels_last=false
+    - algorithm.pin_memory=false
+    - algorithm.storage_device=cpu
+    - algorithm.cudnn_benchmark=false
+    - algorithm.tf32=false
+    - exp_name=ar002_bbf_baseline
+  bbf_combined_fp32:
+    experiment: bbf/atari100k
+    overrides:
+    - algorithm.compile=false
+    - algorithm.amp=false
+    - algorithm.channels_last=false
+    - algorithm.pin_memory=false
+    - algorithm.storage_device=cuda
+    - algorithm.cudnn_benchmark=true
+    - algorithm.tf32=true
+    - exp_name=ar002_bbf_combined_fp32
+  bbf_combined_bf16:
+    experiment: bbf/atari100k
+    overrides:
+    - algorithm.compile=false
+    - algorithm.amp=true
+    - algorithm.channels_last=false
+    - algorithm.pin_memory=false
+    - algorithm.storage_device=cuda
+    - algorithm.cudnn_benchmark=true
+    - algorithm.tf32=true
+    - exp_name=ar002_bbf_combined_bf16
+  dreamer_baseline:
+    experiment: dreamer/atari100k
+    overrides:
+    - algorithm.world_model_video_log_every=0
+    - algorithm.agent_video_log_every=0
+    - algorithm.buffer_config.storage_device=cpu
+    - exp_name=ar002_dreamer_baseline
+    - algorithm.dreamer_config.compile=false
+    - algorithm.dreamer_config.perf.amp=off
+    - algorithm.dreamer_config.perf.static_pad=false
+    - algorithm.dreamer_config.perf.dedup_value=false
+    - algorithm.dreamer_config.perf.cudnn_benchmark=false
+    - algorithm.dreamer_config.perf.tf32=false
+    - algorithm.dreamer_config.perf.foreach_laprop=false
+    - algorithm.dreamer_config.perf.channels_last=false
+    - algorithm.buffer_config.pin_memory=false
+  dreamer_combined_fp32:
+    experiment: dreamer/atari100k
+    overrides:
+    - algorithm.world_model_video_log_every=0
+    - algorithm.agent_video_log_every=0
+    - algorithm.buffer_config.storage_device=cpu
+    - exp_name=ar002_dreamer_combined_fp32
+    - algorithm.dreamer_config.compile=max-autotune
+    - algorithm.dreamer_config.perf.static_pad=false
+    - algorithm.dreamer_config.perf.dedup_value=false
+    - algorithm.dreamer_config.perf.cudnn_benchmark=true
+    - algorithm.dreamer_config.perf.tf32=true
+    - algorithm.dreamer_config.perf.foreach_laprop=false
+    - algorithm.dreamer_config.perf.channels_last=true
+    - algorithm.buffer_config.pin_memory=true
+    - algorithm.dreamer_config.perf.amp=off
+  dreamer_combined_bf16:
+    experiment: dreamer/atari100k
+    overrides:
+    - algorithm.world_model_video_log_every=0
+    - algorithm.agent_video_log_every=0
+    - algorithm.buffer_config.storage_device=cpu
+    - exp_name=ar002_dreamer_combined_bf16
+    - algorithm.dreamer_config.compile=max-autotune
+    - algorithm.dreamer_config.perf.amp=bf16
+    - algorithm.dreamer_config.perf.static_pad=false
+    - algorithm.dreamer_config.perf.dedup_value=false
+    - algorithm.dreamer_config.perf.cudnn_benchmark=true
+    - algorithm.dreamer_config.perf.tf32=true
+    - algorithm.dreamer_config.perf.foreach_laprop=false
+    - algorithm.dreamer_config.perf.channels_last=true
+    - algorithm.buffer_config.pin_memory=true
