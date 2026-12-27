@@ -7,6 +7,7 @@ game=$2
 seed=$3
 steps=$4
 episodes=${5:-2}
+fastrl_amp=${6:-off}
 root=$(git rev-parse --show-toplevel)
 out="${INSJOB_OUT:?}/$arm-$game-seed$seed"
 mkdir -p "$out"
@@ -28,7 +29,7 @@ case "$arm" in
             "trainer.total_frames=$steps" "trainer.seed=$seed" \
             algorithm.train_ratio=128 \
             algorithm.dreamer_config.compile=false \
-            algorithm.dreamer_config.perf.amp=off \
+            "algorithm.dreamer_config.perf.amp=$fastrl_amp" \
             algorithm.dreamer_config.perf.tf32=false \
             algorithm.dreamer_config.perf.cudnn_benchmark=false \
             algorithm.dreamer_config.perf.channels_last=false \
@@ -51,7 +52,7 @@ case "$arm" in
         uv pip freeze --python "$python" > "$out/dependencies.txt"
         "$python" "$upstream/sota-implementations/dreamer_v3/train.py" \
             env.backend=custom env.factory=torchrl_atari_env:make_atari \
-            "env.factory_kwargs={game:$game}" "env.seed=$seed" \
+            "+env.factory_kwargs.game=$game" "env.seed=$seed" \
             env.vector_key=null env.pixels_key=image env.max_episode_steps=27000 \
             collector.backend=sync collector.num_envs=1 collector.frames_per_batch=8 \
             "collector.total_frames=$steps" collector.count_reset_records=false \
