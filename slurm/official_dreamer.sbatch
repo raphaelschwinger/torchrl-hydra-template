@@ -14,6 +14,11 @@
 # Runs on jax 0.6.2: the pinned 0.4.33 fails on the cluster's Blackwell GPUs
 # ("ptxas too old"). JAX_VERSION=0.4.33 selects the pin on older GPUs.
 #
+# STICKY_FIX=1 makes the config's `sticky: False` effective. The official wrapper
+# sets repeat_action_probability after loadROM, which ALE ignores, so the
+# unmodified code plays Atari-100k with ALE's default of 0.25. Those runs go to
+# $OUT_ROOT/official-nosticky/ with done markers official-nosticky-<cell>.done.
+#
 #SBATCH --partition=scavenger
 #SBATCH --qos=scavenger
 #SBATCH --gres=gpu:rtx_pro_6000:1
@@ -32,8 +37,10 @@ shift 3
 COMMIT=e01491fad6434b2245a3b8ca201dd7faedcc458c
 JAX_VERSION="${JAX_VERSION:-0.6.2}"
 CELL="${TASK}-seed${SEED}"
-OUT="$OUT_ROOT/official/$CELL"
-DONE="$OUT_ROOT/done/official-$CELL.done"
+ARM=official
+[[ -n "${STICKY_FIX:-}" ]] && ARM=official-nosticky
+OUT="$OUT_ROOT/$ARM/$CELL"
+DONE="$OUT_ROOT/done/$ARM-$CELL.done"
 
 echo "===== $(date -Is)  job=$SLURM_JOB_ID  restart=${SLURM_RESTART_COUNT:-0}  host=$(hostname)  jax=$JAX_VERSION"
 nvidia-smi -L || true
@@ -73,6 +80,30 @@ if [[ -n "${BUILD_ONLY:-}" ]]; then
   exit 0
 fi
 [[ -f "$VENV.ok" ]] || { echo "no $VENV; run a job with BUILD_ONLY=1 first"; exit 1; }
+
+if [[ -n "${STICKY_FIX:-}" ]]; then
+  sed -i "s/^\( *\)path = os.environ.get('ALE_ROM_PATH', None)/\1self.ale.setFloat('repeat_action_probability', 0.25 if sticky else 0.0)\n&/" \
+    "$CODE/embodied/envs/atari.py"
+  git -C "$CODE" diff
+  # Same actions, different emulator seeds: one trajectory only without sticky actions.
+  (cd "$CODE" && "$VENV/bin/python" - "$TASK" <<'PY'
+import sys
+import numpy as np
+sys.path.insert(0, '.')
+from embodied.envs.atari import Atari
+
+def rollout(seed, sticky):
+  env = Atari(sys.argv[1], size=(64, 64), gray=False, sticky=sticky, actions='needed', seed=seed)
+  env.step({'reset': True, 'action': 0})
+  acts = np.random.default_rng(0).integers(len(env.actionset), size=300)
+  return tuple(hash(env.step({'reset': False, 'action': a})['image'].tobytes()) for a in acts)
+
+off, on = (len({rollout(s, sticky) for s in range(4)}) for sticky in (False, True))
+print(f'distinct trajectories over 4 seeds: sticky off {off}, sticky on {on}')
+assert off == 1 and on > 1
+PY
+  )
+fi
 
 # The replay buffer is not reused after a preemption: restart from scratch.
 rm -rf "$OUT"
