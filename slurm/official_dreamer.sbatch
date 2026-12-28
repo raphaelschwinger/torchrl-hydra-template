@@ -5,6 +5,9 @@
 #   sbatch --job-name=... --output=... slurm/official_dreamer.sbatch OUT_ROOT TASK SEED [flag...]
 #   e.g. OUT_ROOT=~/runs/dreamer-parity  TASK=bank_heist  SEED=1
 #
+# Once per jax version, before the first run (CPU is enough):
+#   BUILD_ONLY=1 sbatch --gres=none ... slurm/official_dreamer.sbatch - - -
+#
 # The official defaults are kept: `--configs atari100k` is train ratio 256,
 # bfloat16, 1.1e5 agent steps. Only the logger output is changed (jsonl).
 # Scores are the training-episode returns in $OUT_ROOT/official/<task>-seed<N>/.
@@ -35,34 +38,35 @@ echo "===== $(date -Is)  job=$SLURM_JOB_ID  restart=${SLURM_RESTART_COUNT:-0}  h
 nvidia-smi -L || true
 [[ -f "$DONE" ]] && { echo "already done"; exit 0; }
 
-NODE_CACHE="${NODE_CACHE:-/scratch/node-cache/$(id -u)}"
-[[ -d "$NODE_CACHE" && -w "$NODE_CACHE" ]] || NODE_CACHE="${TMPDIR:-/tmp}/node-cache"
-mkdir -p "$NODE_CACHE"/{uv-cache,uv-python,venvs}
-export UV_CACHE_DIR="$NODE_CACHE/uv-cache" UV_PYTHON_INSTALL_DIR="$NODE_CACHE/uv-python"
-export UV_LINK_MODE=hardlink UV_PYTHON_PREFERENCE=only-managed UV_NO_PROGRESS=1
+# One venv per jax version in the shared home, built once with BUILD_ONLY=1: the
+# CUDA wheels take over 5 min per node to download and concurrent installs time
+# out on uv's cache lock. The interpreter must persist next to it.
+UV_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/uv-cache.XXXXXX")"
+export UV_CACHE_DIR UV_PYTHON_INSTALL_DIR="$HOME/.local/share/uv/python"
+export UV_LINK_MODE=copy UV_PYTHON_PREFERENCE=only-managed UV_NO_PROGRESS=1
 UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
 
 CODE="$(mktemp -d "${TMPDIR:-/tmp}/official.XXXXXX")"
-trap 'rm -rf "$CODE"' EXIT
+trap 'rm -rf "$CODE" "$UV_CACHE_DIR"' EXIT
 git init -q "$CODE"
 git -C "$CODE" fetch -q --depth=1 https://github.com/danijar/dreamerv3.git "$COMMIT"
 git -C "$CODE" checkout -q --detach FETCH_HEAD
 [[ "$(git -C "$CODE" rev-parse HEAD)" == "$COMMIT" ]]
 
-VENV="$NODE_CACHE/venvs/official-dreamer-${COMMIT:0:8}-jax$JAX_VERSION"
-(
-  flock -x 9
-  if [[ ! -f "$VENV.ok" ]]; then
-    rm -rf "$VENV"
-    "$UV" venv -q --python 3.11 "$VENV"
-    cp "$CODE/requirements.txt" "$CODE/req.txt"
-    if [[ "$JAX_VERSION" != 0.4.33 ]]; then  # newer jax needs a newer nvcc than the pin
-      sed -i "s/^jax\[cuda12\]==.*/jax[cuda12]==$JAX_VERSION/; /^nvidia-cuda-nvcc/d" "$CODE/req.txt"
-    fi
-    "$UV" pip install -q --python "$VENV/bin/python" -r "$CODE/req.txt"
-    touch "$VENV.ok"
+VENV="$HOME/venvs/official-dreamer-${COMMIT:0:8}-jax$JAX_VERSION"
+if [[ -n "${BUILD_ONLY:-}" ]]; then
+  rm -rf "$VENV" "$VENV.ok"
+  "$UV" venv -q --python 3.11 "$VENV"
+  cp "$CODE/requirements.txt" "$CODE/req.txt"
+  if [[ "$JAX_VERSION" != 0.4.33 ]]; then  # newer jax needs a newer nvcc than the pin
+    sed -i "s/^jax\[cuda12\]==.*/jax[cuda12]==$JAX_VERSION/; /^nvidia-cuda-nvcc/d" "$CODE/req.txt"
   fi
-) 9>"$VENV.lock"
+  "$UV" pip install -q --python "$VENV/bin/python" -r "$CODE/req.txt"
+  touch "$VENV.ok"
+  echo "built $VENV in ${SECONDS}s"
+  exit 0
+fi
+[[ -f "$VENV.ok" ]] || { echo "no $VENV; run a job with BUILD_ONLY=1 first"; exit 1; }
 
 # The replay buffer is not reused after a preemption: restart from scratch.
 rm -rf "$OUT"
