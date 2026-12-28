@@ -11,7 +11,8 @@
 # The official defaults are kept: `--configs atari100k` is train ratio 256,
 # bfloat16, 1.1e5 agent steps. Only the logger output is changed (jsonl).
 # Scores are the training-episode returns in $OUT_ROOT/official/<task>-seed<N>/.
-# JAX_VERSION overrides the pinned jax, whose CUDA libraries predate Blackwell GPUs.
+# Runs on jax 0.6.2: the pinned 0.4.33 fails on the cluster's Blackwell GPUs
+# ("ptxas too old"). JAX_VERSION=0.4.33 selects the pin on older GPUs.
 #
 #SBATCH --partition=scavenger
 #SBATCH --qos=scavenger
@@ -29,7 +30,7 @@ set -euo pipefail
 OUT_ROOT=$1 TASK=$2 SEED=$3
 shift 3
 COMMIT=e01491fad6434b2245a3b8ca201dd7faedcc458c
-JAX_VERSION="${JAX_VERSION:-0.4.33}"
+JAX_VERSION="${JAX_VERSION:-0.6.2}"
 CELL="${TASK}-seed${SEED}"
 OUT="$OUT_ROOT/official/$CELL"
 DONE="$OUT_ROOT/done/official-$CELL.done"
@@ -61,7 +62,12 @@ if [[ -n "${BUILD_ONLY:-}" ]]; then
   if [[ "$JAX_VERSION" != 0.4.33 ]]; then  # newer jax needs a newer nvcc than the pin
     sed -i "s/^jax\[cuda12\]==.*/jax[cuda12]==$JAX_VERSION/; /^nvidia-cuda-nvcc/d" "$CODE/req.txt"
   fi
-  "$UV" pip install -q --python "$VENV/bin/python" -r "$CODE/req.txt"
+  # The cluster's proxy can be as slow as 1 MB/s for several GB of CUDA wheels.
+  # Wheels fetched elsewhere (`pip wheel -r req.txt`, Python 3.11) are preferred.
+  WHEELS="$HOME/venvs/wheels/w-$JAX_VERSION"
+  FROM=()
+  [[ -d "$WHEELS" ]] && FROM=(--no-index --find-links "$WHEELS")
+  "$UV" pip install -q --python "$VENV/bin/python" "${FROM[@]}" -r "$CODE/req.txt"
   touch "$VENV.ok"
   echo "built $VENV in ${SECONDS}s"
   exit 0
