@@ -195,12 +195,14 @@ dreamer_config:
         name: 'bounded_normal'
         min_std: 0.1
         max_std: 1.0
+      # No unimix on the actor: official DreamerV3 lists `policy.unimix: 0.01` but
+      # its categorical head (embodied/jax/heads.py) never applies it.
       disc:
         name: 'onehot'
-        unimix_ratio: 0.01
+        unimix_ratio: 0.0
       multi_disc:
         name: 'multi_onehot'
-        unimix_ratio: 0.01
+        unimix_ratio: 0.0
     outscale: 0.01
     symlog_inputs: False
     name: 'actor'

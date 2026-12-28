@@ -208,6 +208,14 @@ rather than official DreamerV: act() and RSSM Carry)
 
 **Additionally one big speed improvement is using `max-autotune` for the torch compile type, which can be set in the dreamer config file.**
 
+## Parity with the official code
+
+`scripts/lena_dreamer/official_parity.py` loads the same weights and batch into this
+port and the official JAX code and compares losses, gradients and optimiser steps.
+Runs before 2026-12-28 used three things the official code does not: a KL on raw
+instead of unimix logits, the Gumbel-softmax gradient for latent samples (both fixed
+upstream in r2dreamer 7a93691), and 1% unimix on the discrete actor.
+
 ## Experimental results
 
 **DMC benchmark (`dmc-v1`).** DreamerV3 (DMC Proprio, eager fp32) at 500k agent steps, 3 seeds: walker-walk 942, walker-run 545, quadruped-run 403, finger-turn_hard 920, reacher-hard 957, hopper-hop 29 (two seeds stuck near 0). Full table with published references: [docs/evaluation.md](../../../docs/evaluation.md#dmc-proprio--six-more-tasks-dmc-v1); per-seed curves in [`results/dmc/dreamer/`](../../../results/dmc/dreamer/).
