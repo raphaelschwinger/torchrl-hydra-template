@@ -34,7 +34,7 @@ common:
   smoke_overrides:
     - evaluation.every_n_steps=0
     - evaluation.final_num_episodes=2
-    - trainer.total_frames=20
+    - trainer.total_frames=200
     - trainer.log_every_n_steps=10
     - model.deter=64
     - model.hidden=64
@@ -42,7 +42,7 @@ common:
     - model.depth=8
     - model.units=64
     - algorithm.buffer_config.batch_size=16
-    - algorithm.buffer_config.batch_length=8
+    - algorithm.buffer_config.batch_length=32   # 16 x 32 / 256 = 2 frames per update
     - algorithm.buffer_config.max_size=500
     # compile off for smoke
     - algorithm.dreamer_config.imag_horizon=3
