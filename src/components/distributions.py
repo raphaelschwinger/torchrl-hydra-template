@@ -3,6 +3,8 @@ This file is from the R2Dreamer Repository: https://github.com/NM512/r2dreamer
 
 Changes: symlog/symexp moved to src.components.math (shared with TD-MPC2);
 unused Bound wrapper and normal_std_fixed factory removed.
+unimix_logits, OneHotDist.mode/rsample and TwoHot.mode follow upstream's fix
+7a93691 (2026-10-17), which restores the official DreamerV3 behaviour.
 """
 
 import torch
@@ -13,27 +15,41 @@ from src.algorithms.dreamer.tools import to_f32, to_i32
 from src.components.math import symexp, symlog  # noqa: F401  (re-exported: dreamer uses dists.symlog)
 
 
+def unimix_logits(logits, ratio):
+    """Mix ``ratio`` of a uniform into the categorical; returns log-probabilities."""
+    # (..., K) -> (..., K)
+    if not ratio:  # log(softmax) underflows to -inf without the uniform floor
+        return F.log_softmax(to_f32(logits), dim=-1)
+    probs = F.softmax(to_f32(logits), dim=-1)
+    probs = probs * (1.0 - ratio) + ratio / probs.shape[-1]
+    return torch.log(probs)
+
+
 class OneHotDist(torchd.one_hot_categorical.OneHotCategorical):
     def __init__(self, logits, unimix_ratio=0.0):
         # (..., K)
-        probs = F.softmax(to_f32(logits), dim=-1)
-        uniform = unimix_ratio / probs.shape[-1]
-        probs = (
-            probs * (1.0 - unimix_ratio)
-            + torch.ones_like(probs, dtype=torch.float32) * uniform
-        )
-        logits = torch.log(probs)
-        super().__init__(logits=logits)
+        super().__init__(logits=unimix_logits(logits, unimix_ratio))
+
+    def _straight_through(self, index):
+        # Hard one-hot forward, gradient of the softmax probabilities backward,
+        # as official DreamerV3 `OneHot._onehot_with_grad`. The parentheses keep
+        # the forward value exactly one-hot.
+        probs = torch.softmax(self.logits, -1)
+        value = F.one_hot(index, probs.shape[-1]).to(probs.dtype)
+        return value + (probs - probs.detach())
 
     @property
     def mode(self):
         # (..., K)
-        _mode = F.one_hot(torch.argmax(self.logits, axis=-1), self.logits.shape[-1])
-        return _mode.detach() + self.logits - self.logits.detach()
+        return self._straight_through(torch.argmax(self.logits, dim=-1))
 
-    def rsample(self, sample_shape=(), temperature=1.0):
-        # (..., K)
-        return F.gumbel_softmax(self.logits, tau=temperature, hard=True, dim=-1)
+    def rsample(self, sample_shape=()):
+        # (..., K). Not F.gumbel_softmax(hard=True): its backward pass goes
+        # through the Gumbel-perturbed softmax, a noisy and biased version of
+        # the official straight-through gradient.
+        probs = torch.softmax(self.logits.detach(), -1)
+        index = torch.multinomial(probs.reshape(-1, probs.shape[-1]), 1)
+        return self._straight_through(index.reshape(probs.shape[:-1]))
 
     def sample(self, **kwargs):
         raise NotImplementedError
@@ -80,24 +96,17 @@ class TwoHot:
 
     def mode(self):
         # (..., N_bins), (N_bins,) -> (..., 1)
+        # The symexp bins are antisymmetric (bins[n-1-i] == -bins[i]), so pairing
+        # them cancels on probabilities rather than on products of ~1e8. The
+        # value matches the official pairwise sum and, unlike it, survives
+        # torch.compile reassociating the additions.
         n = self.logits.shape[-1]
+        m = n // 2
+        p_lo = self.probs[..., :m]
+        p_hi = self.probs[..., n - m :].flip(dims=(-1,))
+        wavg = ((p_lo - p_hi) * self.bins[..., :m]).sum(dim=-1, keepdim=True)
         if n % 2 == 1:
-            m = (n - 1) // 2
-            p1 = self.probs[..., :m]
-            p2 = self.probs[..., m : m + 1]
-            p3 = self.probs[..., m + 1 :]
-            b1 = self.bins[..., :m]
-            b2 = self.bins[..., m : m + 1]
-            b3 = self.bins[..., m + 1 :]
-            wavg = (p2 * b2).sum(dim=-1, keepdim=True) + (
-                (p1 * b1).flip(dims=(-1,)) + (p3 * b3)
-            ).sum(dim=-1, keepdim=True)
-            return self.unsquash(wavg)
-        p1 = self.probs[..., : n // 2]
-        p2 = self.probs[..., n // 2 :]
-        b1 = self.bins[..., : n // 2]
-        b2 = self.bins[..., n // 2 :]
-        wavg = ((p1 * b1).flip(dims=(-1,)) + (p2 * b2)).sum(dim=-1, keepdim=True)
+            wavg = wavg + self.probs[..., m : m + 1] * self.bins[..., m : m + 1]
         return self.unsquash(wavg)
 
     def log_prob(self, target):
