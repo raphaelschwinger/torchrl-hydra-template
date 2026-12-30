@@ -1,0 +1,59 @@
+# The fixed DreamerV3 port (unimix KL, straight-through sampling gradient, no
+# actor unimix) at the official train ratio 256: does it reach the scores of the
+# official code? Compared with
+#   - the port before the fix: dreamer_atari100k_tr256.yaml of f713a5d, seeds 1-5
+#   - the official JAX code:   slurm/official_dreamer.sbatch, seeds 1-5
+# Same fast setting and evaluation as dreamer_atari100k_tr256.yaml.
+#
+#   slurm/submit.sh --sweep slurm/sweeps/dreamer_atari100k_parity.yaml
+
+common:
+  tag: dreamer-parity
+  seeds: [1, 2, 3, 4, 5]
+  total_frames: 100_000
+  overrides:
+    # No periodic eval curve: only the final 100-episode evaluation (the
+    # headline number) runs, which saves ~10 x 10 eval episodes per run.
+    - evaluation.every_n_steps=0
+    - exp_name=dreamer_parity_fixed
+    - trainer.num_envs=1
+    - trainer.log_every_n_steps=1000
+    - checkpoint.enabled=false
+    - algorithm.world_model_video_log_every=0
+    - algorithm.agent_video_log_every=0
+    # The combined setting, now also the algorithm default; restated so the
+    # launched command is self-describing and survives a default change.
+    - algorithm.dreamer_config.compile=max-autotune
+    - algorithm.dreamer_config.perf.amp=bf16
+    - algorithm.dreamer_config.perf.cudnn_benchmark=true
+    - algorithm.dreamer_config.perf.tf32=true
+    - algorithm.dreamer_config.perf.channels_last=true
+    - algorithm.buffer_config.pin_memory=true
+    # The official atari100k train ratio (danijar/dreamerv3 main); ours defaults to 128.
+    - algorithm.train_ratio=256
+  smoke_overrides:
+    - evaluation.every_n_steps=0
+    - evaluation.final_num_episodes=2
+    - trainer.total_frames=200
+    - trainer.log_every_n_steps=10
+    - model.deter=64
+    - model.hidden=64
+    - model.discrete=8
+    - model.depth=8
+    - model.units=64
+    - algorithm.buffer_config.batch_size=16
+    - algorithm.buffer_config.batch_length=32   # 16 x 32 / 256 = 2 frames per update
+    - algorithm.buffer_config.max_size=500
+    # compile off for smoke
+    - algorithm.dreamer_config.imag_horizon=3
+
+runs:
+  dreamer_fixed_bank_heist:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=BankHeist]
+  dreamer_fixed_frostbite:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=Frostbite]
+  dreamer_fixed_road_runner:
+    experiment: dreamer/atari100k
+    overrides: [environment.task=RoadRunner]

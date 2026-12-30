@@ -221,7 +221,7 @@ class RSSM(nn.Module):
         # (B, S, K)
         logit = self._obs_net(x)
 
-        # Sample discrete stochastic state via straight-through Gumbel-Softmax.
+        # Sample discrete stochastic state with straight-through gradients.
         # (B, S, K)
         stoch = self.get_dist(logit).rsample()
         return stoch, deter, logit
@@ -272,6 +272,11 @@ class RSSM(nn.Module):
 
     def kl_loss(self, post_logit, prior_logit, free):
         kld = dists.kl
+        #! The KL is between the unimix distributions the model samples from, as in
+        #! official DreamerV3 and upstream's fix 7a93691. On raw logits it loses the
+        #! floor that bounds the KL of a vanishing category.
+        post_logit = dists.unimix_logits(post_logit, self._unimix_ratio)
+        prior_logit = dists.unimix_logits(prior_logit, self._unimix_ratio)
         rep_loss = kld(post_logit, prior_logit.detach()).sum(-1)
         dyn_loss = kld(post_logit.detach(), prior_logit).sum(-1)
         # Clipped gradients are not backpropagated using torch.clip.
