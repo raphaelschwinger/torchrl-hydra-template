@@ -14,6 +14,12 @@ target (contdisc), the port multiplies by the discount instead. With
 `official.contdisc=false` everything else matches, up to a factor 1 - 1/333 on the
 policy and value losses, which the official code only adds in that mode.
 
+`impl=torchrl` checks algorithm=dreamer_torchrl (TorchRL's DreamerV3 components) instead,
+with the official image networks and without actor unimix. It learns the discounted
+continuation target like the official code, so it needs no `official.contdisc` override:
+
+    python scripts/lena_dreamer/official_parity.py OFFICIAL impl=torchrl
+
 Needs torch, torchrl, omegaconf and the official requirements in one venv.
 """
 import functools
@@ -41,7 +47,8 @@ import embodied.jax.outs as outs
 from dreamerv3.agent import Agent
 from src.algorithms.dreamer.model.dreamerv3 import DreamerV3
 
-OVERRIDES = [a.split("=", 1) for a in sys.argv[2:]]
+TORCHRL = "impl=torchrl" in sys.argv[2:]
+OVERRIDES = [a.split("=", 1) for a in sys.argv[2:] if not a.startswith("impl=")]
 B, T, ACTIONS, STEPS = 3, 10, 6, 4
 DETER, HIDDEN, STOCH, CLASSES, DEPTH, UNITS = 64, 16, 32, 8, 4, 16
 
@@ -95,11 +102,97 @@ def port():
     cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(
         [f"{k}={v}" for k, v in OVERRIDES if not k.startswith("official.")]))
 
+    if TORCHRL:
+        return TorchRLPort(cfg)
+
     class Act:
         n, shape = ACTIONS, (ACTIONS,)
 
     image = type("S", (), {"shape": (3, 64, 64)})()
     return DreamerV3(cfg, {"image": image}, Act())
+
+
+class TorchRLPort:
+    """DreamerV3TorchRL with the few attributes main() uses."""
+
+    def __init__(self, cfg):
+        import torchrl.modules.models.model_based as model_based
+        from torchrl.data import Composite, OneHot, Unbounded
+        from torchrl.modules.distributions import OneHotCategorical
+
+        from src.algorithms.dreamer.model.dreamerv3_torchrl import DreamerV3TorchRL
+
+        def argmax_sample(logits, unimix=0.0, uniform=None):
+            p = model_based._unimix_probs(logits, unimix)
+            return torch.nn.functional.one_hot(p.argmax(-1), p.shape[-1]).to(p.dtype) + p - p.detach()
+
+        def argmax_action(dist, *args, **kwargs):
+            return torch.nn.functional.one_hot(dist.logits.argmax(-1), dist.logits.shape[-1])
+
+        model_based._straight_through_categorical = argmax_sample
+        OneHotCategorical.sample = OneHotCategorical.rsample = argmax_action
+
+        cfg.image_networks = "official"
+        cfg.actor.dist.disc.unimix_ratio = 0.0
+        self.model = DreamerV3TorchRL(
+            cfg, Composite(image=Unbounded((3, 64, 64))), OneHot(ACTIONS))
+        parts = vars(self.model._parts)
+        self.value_loss = parts.pop("value_loss")
+        self._named_params = {
+            f"{part}.{k}": v for part, m in parts.items() for k, v in m.named_parameters()}
+        self._named_params.update({
+            "value." + ".".join(k): v for k, v in self.value_loss.value_model_params.items(True, True)
+            if isinstance(v, torch.nn.Parameter)})
+        optimizer, step = self.model.optimizer, self.model.optimizer.step
+
+        def spy():
+            self._post_grad_hook()
+            step()
+
+        optimizer.step = spy
+
+    def sync_slow_value(self):
+        self.value_loss.target_value_model_params.data.update_(self.value_loss.value_model_params.data)
+
+    def update(self, td, initial):
+        return self.model.update(td, initial)
+
+
+def torchrl_names(params):
+    """Like names(), for the TorchRL modules. Same feature order and block layout."""
+    out = names(params)
+    lin = lambda x: x.T
+    same = lambda x: x
+    dense = {f"dyn/dynin{i}": f"prior.rnn.{p}_projection.0"
+             for i, p in enumerate(("belief", "state", "action"))}
+    norms = {f"dyn/dynin{i}norm": f"prior.rnn.{p}_projection.1"
+             for i, p in enumerate(("belief", "state", "action"))}
+    norms["dyn/dynhid0norm"] = "prior.rnn.hidden_layers.1"
+    for i in range(2):
+        dense[f"dyn/prior{i}"] = f"prior.rnn_to_prior_projector.{3 * i}"
+        norms[f"dyn/prior{i}norm"] = f"prior.rnn_to_prior_projector.{3 * i + 1}"
+    dense["dyn/priorlogit"] = "prior.rnn_to_prior_projector.6"
+    dense["dyn/obslogit"] = "posterior.obs_rnn_to_post_projector.3"
+    norms["dyn/obs0norm"] = "posterior.obs_rnn_to_post_projector.1"
+    heads = dict(rew=("reward.model", 1), con=("cont.model", 1),
+                 pol=("actor.module.0.module.backbone.model", 3), val=("value.module.0.module.model", 3))
+    for o, (p, layers) in heads.items():
+        for i in range(layers):
+            dense[f"{o}/mlp/linear{i}"] = f"{p}.{3 * i}"
+            norms[f"{o}/mlp/norm{i}"] = f"{p}.{3 * i + 1}"
+        last = next(k for k in params if k.startswith(f"{o}/head") and k.endswith("/kernel"))
+        dense[last[:-7]] = "actor.module.0.module.logits_head" if o == "pol" else f"{p}.{3 * layers}"
+    for k, p in dense.items():
+        out[f"{k}/kernel"], out[f"{k}/bias"] = (f"{p}.weight", lin), (f"{p}.bias", lambda x: x.reshape(-1))
+    for k, p in norms.items():
+        out[f"{k}/scale"] = (f"{p}.weight", same)
+    for k, p in {"dyn/dynhid0": "prior.rnn.hidden_layers.0", "dyn/dyngru": "prior.rnn.gates"}.items():
+        out[f"{k}/kernel"], out[f"{k}/bias"] = (f"{p}.weight", same), (f"{p}.bias", same)
+    obs0 = "posterior.obs_rnn_to_post_projector.0"
+    out["dyn/obs0/kernel"] = (f"{obs0}.weight", out["dyn/obs0/kernel"][1])
+    out["dyn/obs0/bias"] = (f"{obs0}.bias", same)
+    rename = lambda p: p.replace("encoder.encoders.0.", "encoder.").replace("decoder._cnn.", "decoder.")
+    return {k: (rename(p), f) for k, (p, f) in out.items()}
 
 
 def batch():
@@ -209,15 +302,18 @@ def main():
     for k in list(state):  # start the slow critic as a copy, like the port
         if k.startswith("slowval/") and k.replace("slowval/", "val/", 1) in state:
             state[k] = state[k.replace("slowval/", "val/", 1)]
-    mapping = names(trainable)
+    mapping = (torchrl_names if TORCHRL else names)(trainable)
     own = dict(ours._named_params)
     assert {p for p, _ in mapping.values()} == set(own), set(own) ^ {p for p, _ in mapping.values()}
     with torch.no_grad():
         for k, (p, f) in mapping.items():
             own[p].copy_(torch.tensor(np.ascontiguousarray(f(np.asarray(state[k])))))
-        for a, b in zip(ours.value.parameters(), ours._slow_value.parameters()):
-            b.copy_(a)
-    ours.clone_and_freeze()
+        if TORCHRL:
+            ours.sync_slow_value()
+        else:
+            for a, b in zip(ours.value.parameters(), ours._slow_value.parameters()):
+                b.copy_(a)
+            ours.clone_and_freeze()
 
     td = TensorDict({
         "image": torch.tensor(data["image"]).permute(0, 1, 4, 2, 3).float() / 255,
@@ -253,7 +349,7 @@ def main():
             print(f"grad/{group:4} |official| {np.linalg.norm(a):10.4g}  rel err {err:.1e}   "
                   f"params after step: rel err {np.linalg.norm(pa - pb) / np.linalg.norm(pa):.1e}")
     print(f"\nworst relative error {worst:.1e}")
-    sys.exit(worst > 1e-2)
+    sys.exit(int(worst > 1e-2))
 
 
 if __name__ == "__main__":

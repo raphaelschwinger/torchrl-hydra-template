@@ -69,6 +69,7 @@ an EMA target encoder trained on randomly-translated observations.
 | Base DreamerV3 model | [`model/dreamerv3.py`](model/dreamerv3.py) |
 | R2Dreamer extension | [`model/r2dreamer.py`](model/r2dreamer.py) |
 | DreamerPro extension | [`model/dreamerpro.py`](model/dreamerpro.py) |
+| DreamerV3 from TorchRL's components | [`model/dreamerv3_torchrl.py`](model/dreamerv3_torchrl.py) |
 | RSSM | [`rssm.py`](rssm.py) |
 | Network modules | [`networks.py`](networks.py) |
 | Sequence replay buffer | [`buffer.py`](buffer.py) |
@@ -89,6 +90,9 @@ python src/train.py experiment=dreamer/atari100k environment.task=Breakout
 
 # R2-Dreamer (Barlow Twins, decoder-free)
 python src/train.py experiment=dreamer/atari100k algorithm=r2dreamer
+
+# DreamerV3 built from TorchRL's own components (see below)
+python src/train.py experiment=dreamer/atari100k algorithm=dreamer_torchrl
 
 # DreamerPro (prototypical assignment, decoder-free)
 python src/train.py experiment=dreamer/atari100k algorithm=dreamerpro
@@ -208,10 +212,33 @@ rather than official DreamerV: act() and RSSM Carry)
 
 **Additionally one big speed improvement is using `max-autotune` for the torch compile type, which can be set in the dreamer config file.**
 
+## The TorchRL version (`algorithm=dreamer_torchrl`)
+
+`DreamerV3TorchRL` follows TorchRL's own recipe
+([`sota-implementations/dreamer_v3`](https://github.com/pytorch/rl/tree/v0.15.0/sota-implementations/dreamer_v3)).
+The RSSM, heads, losses, optimiser, slow critic and update step are TorchRL's public
+classes; `model/dreamerv3_torchrl.py` only wires them up. Environments, replay, evaluation
+and logging are the same as for the hand-written port, so the two are directly comparable.
+R2-Dreamer and DreamerPro build on the hand-written port, which stays the default.
+
+| | hand-written port | TorchRL version |
+|---|---|---|
+| Image networks | official Atari config (max-pooling, upsampling) | TorchRL's strided convolutions; `dreamer_config.image_networks=official` selects the official ones |
+| Continuation target | episode end; discount applied in imagination | discounted by 1 - 1/333, as in the official default |
+| Unimix on the discrete actor | none, as in the official code | 1%, as in TorchRL and the paper's hyperparameter table |
+| `compile: true` | `torch.compile` of the update | update compiled around an RSSM scan, captured in a CUDA graph |
+
+Time per update on an RTX 2080 Ti (`12m`, batch 16 x 64, f32, `compile: true`): 325 ms and
+9.7 GB for the port, 286 ms and 9.9 GB for the TorchRL version with the official image
+networks, 140 ms and 3.4 GB with TorchRL's. The first compile takes minutes.
+
+It supports one observation (image or vector) and `perf.amp` `off` or `bf16`.
+
 ## Parity with the official code
 
 `scripts/lena_dreamer/official_parity.py` loads the same weights and batch into this
-port and the official JAX code and compares losses, gradients and optimiser steps.
+port and the official JAX code and compares losses, gradients and optimiser steps
+(`impl=torchrl` checks the TorchRL version).
 Runs before 2026-12-28 used three things the official code does not: a KL on raw
 instead of unimix logits, the Gumbel-softmax gradient for latent samples (both fixed
 upstream in r2dreamer 7a93691), and 1% unimix on the discrete actor.

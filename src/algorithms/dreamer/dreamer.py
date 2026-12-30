@@ -320,6 +320,13 @@ class DreamerAlgorithm(BaseAlgorithm):
     def _get_training_state(self) -> TrainingState:
         from src.algorithms.dreamer.tools import recursively_collect_optim_state_dict
 
+        # TorchRL's DreamerV3 keeps the warm-up inside its optimiser.
+        if hasattr(self.model, "optim_state_dict"):
+            return TrainingState(
+                step=self._collected_frames,
+                policy_state_dict=self.model.state_dict(),
+                optimizer_state_dict=self.model.optim_state_dict(),
+            )
         return TrainingState(
             step=self._collected_frames,
             policy_state_dict=self.model.state_dict(),
@@ -331,7 +338,10 @@ class DreamerAlgorithm(BaseAlgorithm):
         from src.algorithms.dreamer.tools import recursively_load_optim_state_dict
 
         self.model.load_state_dict(state.policy_state_dict)
-        recursively_load_optim_state_dict(self.model, state.optimizer_state_dict)
+        if hasattr(self.model, "load_optim_state_dict"):
+            self.model.load_optim_state_dict(state.optimizer_state_dict)
+        else:
+            recursively_load_optim_state_dict(self.model, state.optimizer_state_dict)
         if state.extra and "scheduler" in state.extra:
             self.model._scheduler.load_state_dict(state.extra["scheduler"])
         self._collected_frames = state.step
