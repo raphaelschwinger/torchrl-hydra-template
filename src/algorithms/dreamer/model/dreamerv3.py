@@ -246,7 +246,7 @@ class DreamerV3(nn.Module):
         )
 
     def build_rssm(self, config, embed_dim) -> tuple[RSSMPriorV3, RSSMPosteriorV3]:
-        """Prior and posterior. Exactly these two classes get TorchRL's compiled scan."""
+        """Prior and posterior, which share the layout of state and belief."""
         rssm = config.rssm
         sizes = dict(
             hidden_dim=int(rssm.hidden), rnn_hidden_dim=self.belief_dim,
@@ -484,6 +484,10 @@ class DreamerV3(nn.Module):
             compile_train_step=compiled, cudagraph=compiled,
             compile_mode=config.compile if isinstance(config.compile, str) else "default",
             mixed_precision=self._mixed_precision,
+            # No RSSM scan. Compiled together with it, imagined actions are not drawn
+            # from the policy (scripts/lena_dreamer/compiled_sampling.py), and its loop
+            # counter needs a C++ compiler on the node.
+            rssm_scan_unroll=None,
         )
         policy = TensorDictSequential(
             TensorDictModule(self.encoder, [self.obs_key], ["encoded_latents"]),

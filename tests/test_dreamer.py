@@ -338,6 +338,12 @@ def test_another_rssm_class_takes_the_general_rollout():
         torch.testing.assert_close(out[0]["next", key][:, 0], out[1]["next", key][:, 0])
 
 
+def test_the_compiled_step_does_not_scan():
+    """With TorchRL's scan, the compiled step's imagined actions do not follow the policy."""
+    stepper = _model()._learner.stepper
+    assert stepper.rssm_scan_unroll is None
+
+
 @pytest.mark.parametrize("scales", [{}, {"dyn_deter": 1.0, "typo": 1.0}])
 def test_losses_and_loss_scales_must_match(scales):
     model = _model(cls=_DeterPrediction, loss_scales=scales)

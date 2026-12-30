@@ -96,9 +96,10 @@ TorchRL's own DreamerV3 classes. Keep it a thin wiring layer: fix the algorithm 
 TorchRL, not there. R2-Dreamer, DreamerPro and any further variant subclass it and
 override its hooks, never `_build_learner` or the update; see "Adding a variant" in the
 Dreamer README. After a change to it, run `scripts/lena_dreamer/official_parity.py`,
-which compares it with the official JAX code.
+which compares it with the official JAX code, and `scripts/lena_dreamer/compiled_sampling.py`,
+which checks on a GPU that the compiled step samples imagined actions from the policy.
 Its speed knobs are on by default: `dreamer_config.compile: true` (the learner step
-compiled around an RSSM scan and captured in a CUDA graph; `false` = eager, a string =
+compiled and captured in a CUDA graph; `false` = eager, a string =
 that torch.compile mode), `buffer_config.pin_memory`, `perf.amp: bf16`,
 `perf.cudnn_benchmark` and `perf.tf32`. Smoke tests and CPU runs override `compile=false`.
 

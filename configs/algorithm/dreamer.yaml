@@ -37,7 +37,7 @@ dreamer_config:
   horizon: 333
   lamb: 0.95
 
-  # true = TorchRL's fast path on CUDA: the learner step is compiled around an RSSM scan
+  # true = TorchRL's fast path on CUDA: the whole learner step is compiled
   # and captured in a CUDA graph. A string is passed on as the torch.compile mode.
   # false = eager. Always eager on CPU.
   compile: true

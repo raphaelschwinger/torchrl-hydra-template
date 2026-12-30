@@ -173,7 +173,7 @@ loss scales at 1 and updates the slow critic at every step.
 
 | Option | Effect |
 |---|---|
-| `dreamer_config.compile` | `true`: the learner step is compiled around an RSSM scan and captured in a CUDA graph. `false`: eager. A string selects the torch.compile mode. The first compile takes minutes |
+| `dreamer_config.compile` | `true`: the whole learner step is compiled and captured in a CUDA graph. `false`: eager. A string selects the torch.compile mode. The first compile takes minutes |
 | `dreamer_config.perf.amp` | `bf16`: bfloat16 autocast without gradient scaling, as in the official code. `"off"`: f32 |
 | `dreamer_config.perf.cudnn_benchmark`, `perf.tf32` | the PyTorch backend flags of these names |
 | `buffer_config.pin_memory` | samples the batch into page-locked memory, for an asynchronous copy to the GPU |
@@ -242,8 +242,11 @@ Rules that keep the compiled step correct:
 - Losses are returned unweighted. Their names must be exactly the variant's non-zero
   `loss_scales`; anything else raises an error.
 - A `build_rssm` that returns other classes than `RSSMPriorV3` and `RSSMPosteriorV3` works
-  if they keep their call signatures and `RSSMPriorV3._update_belief`, but then TorchRL
-  unrolls the sequence instead of scanning it, which makes compiling slower.
+  if they keep their call signatures and `RSSMPriorV3._update_belief`.
+- TorchRL's RSSM scan stays off (`rssm_scan_unroll=None`). With it, the compiled step draws
+  imagined actions that do not follow the policy, while all losses look normal. Run
+  `scripts/lena_dreamer/compiled_sampling.py` after a torch or TorchRL upgrade and after a
+  change to the compilation.
 
 `tests/test_dreamer.py` holds this example and a JEPA-style variant with a new encoder, an
 EMA target and open-loop rollouts.
