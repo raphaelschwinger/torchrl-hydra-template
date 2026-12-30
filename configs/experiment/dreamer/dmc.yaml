@@ -39,13 +39,8 @@ environment:
 algorithm:
   action_repeat: 2   # must match FrameSkipTransform above
   dreamer_config:
-    # Vector observations instead of images: the encoder/decoder key regexes
-    # select `observation` and match no image key. `'$^'` is DreamerV3's
-    # match-nothing idiom. The CNN sub-configs stay in place but unused.
+    # A vector observation instead of an image. `'$^'` matches nothing.
     encoder:
-      mlp_keys: 'observation'
-      cnn_keys: '$^'
-    decoder:
       mlp_keys: 'observation'
       cnn_keys: '$^'
 
@@ -54,8 +49,8 @@ algorithm:
 # DreamerV3 has no argmax path and reports the sampled actor, so eval rollouts
 # use `get_explore_policy()`.
 #
-# With `cnn_keys: '$^'` above there is no image decoder head, so the world-model
-# video is skipped here — see `algorithm.world_model_video_log_every`.
+# There is no image to decode, so the world-model video is skipped here — see
+# `algorithm.world_model_video_log_every`.
 evaluation:
   policy: explore
 

@@ -2,9 +2,7 @@ defaults:
   - dreamer        # inherits all fields from dreamer.yaml
   - _self_         # then apply overrides below
 
-# DreamerPro: augmentation + EMA targets + Sinkhorn prototype assignment.
-# swav = observation-level prototype loss, temp = feature-level prototype loss.
-# norm regularises the projection norms toward 1.
+# DreamerPro: augmentation, EMA targets, Sinkhorn prototype assignment, no decoder.
 dreamer_config:
   _target_: src.algorithms.dreamer.model.DreamerPro
   dreamer_pro:
@@ -22,16 +20,7 @@ dreamer_config:
       same_across_time: True
       bilinear: True
   loss_scales:
-    recon: 0.0     # no decoder
-    rew: 1.0
-    con: 1.0
-    dyn: 1.0
-    rep: 0.1
-    policy: 1.0
-    value: 1.0
-    repval: 0.3
-    barlow: 0.0
-    infonce: 0.0
-    swav: 1.0      # SwAV prototype loss (obs view)
-    temp: 1.0      # temporal prototype loss (feat view)
-    norm: 0.01     # projection norm regularisation
+    recon: 0.0
+    swav: 1.0      # the other view's assignment, from the embedding
+    temp: 1.0      # the own assignment, from the RSSM features
+    norm: 0.01     # projections near unit length

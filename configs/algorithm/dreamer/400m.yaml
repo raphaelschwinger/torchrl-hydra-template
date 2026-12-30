@@ -8,5 +8,3 @@ model:
   discrete: 96
   depth: 96
   units: 1536
-  act: 'SiLU'
-  norm: True

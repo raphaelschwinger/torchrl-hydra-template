@@ -262,7 +262,9 @@ README.
 Three seeds per algorithm, produced by `./scripts/run_sweep.sh --gpus 2,3
 --tag template-v2` and plotted with `./scripts/make_figures.sh --tag
 template-v2 --full --publish`. Shaded bands are ±1 std over seeds; every
-number is the mean of the last 100 logged evaluation episodes.
+number is the mean of the last 100 logged evaluation episodes. All DreamerV3
+results in this document are from the hand-written version that the TorchRL-based
+one replaced on 2026-12-30.
 
 **Read these as a template smoke test, not as a benchmark claim.** Each suite
 here is a *single* task, so rliable's median / IQM / mean necessarily coincide

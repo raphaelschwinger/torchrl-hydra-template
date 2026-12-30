@@ -14,7 +14,7 @@
 #                      job on this node that pins the same lock
 #   venvs/<hash>.ok    stamp written after a complete build
 #   inductor/, triton/ torch.compile caches (only the first Dreamer job per node
-#                      pays the cold max-autotune compile)
+#                      pays the cold compile)
 #
 # The cache and the venvs sit on the same disk, so UV_LINK_MODE=hardlink makes
 # installing from the cache a hardlink per file rather than a copy.

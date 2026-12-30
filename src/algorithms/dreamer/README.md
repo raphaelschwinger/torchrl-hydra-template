@@ -5,13 +5,17 @@
 Model-based RL that learns a **world model** in a compact latent space and derives both
 actor and critic entirely from **imagined** rollouts. Scales across continuous and discrete control with a single hyperparameter set.
 
-The core implementation is based on the [NM512/r2dreamer](https://github.com/NM512/r2dreamer)
-codebase, adapted to the TorchRL + Hydra structure of this template.
+The implementation is assembled from TorchRL's own DreamerV3 components, following its
+recipe [`sota-implementations/dreamer_v3`](https://github.com/pytorch/rl/tree/v0.15.0/sota-implementations/dreamer_v3).
+RSSM, heads, losses, optimiser, slow critic and the update step are TorchRL's public
+classes; [`model/dreamerv3.py`](model/dreamerv3.py) wires them together and is the base
+class of every variant.
 
-This implementation also supports two decoder-free variants:
+The template ships two decoder-free variants:
 Morihira et al. (2026), [*R2-Dreamer: Redundancy-Reduced World Models without Decoders or Augmentation*](https://arxiv.org/abs/2603.18202) (Barlow Twins auxiliary loss) and
 Deng et al. (2021), [*DreamerPro: Reconstruction-Free Model-Based Reinforcement Learning with Prototypical Representations*](https://arxiv.org/abs/2110.14565) (prototypical assignment via Sinkhorn-Knopp OT).
-Select the variant via `algorithm=r2dreamer` or `algorithm=dreamerpro`.
+Select the variant via `algorithm=r2dreamer` or `algorithm=dreamerpro`, or write your own:
+[Adding a variant](#adding-a-variant).
 
 ## Key ideas
 
@@ -69,11 +73,8 @@ an EMA target encoder trained on randomly-translated observations.
 | Base DreamerV3 model | [`model/dreamerv3.py`](model/dreamerv3.py) |
 | R2Dreamer extension | [`model/r2dreamer.py`](model/r2dreamer.py) |
 | DreamerPro extension | [`model/dreamerpro.py`](model/dreamerpro.py) |
-| DreamerV3 from TorchRL's components | [`model/dreamerv3_torchrl.py`](model/dreamerv3_torchrl.py) |
-| RSSM | [`rssm.py`](rssm.py) |
-| Network modules | [`networks.py`](networks.py) |
+| Official-style image networks, projector | [`networks.py`](networks.py) |
 | Sequence replay buffer | [`buffer.py`](buffer.py) |
-| Utility functions | [`tools.py`](tools.py) |
 | Algorithm config (DreamerV3) | [`configs/algorithm/dreamer.yaml`](../../../configs/algorithm/dreamer.yaml) |
 | Algorithm config (R2-Dreamer) | [`configs/algorithm/r2dreamer.yaml`](../../../configs/algorithm/r2dreamer.yaml) |
 | Algorithm config (DreamerPro) | [`configs/algorithm/dreamerpro.yaml`](../../../configs/algorithm/dreamerpro.yaml) |
@@ -90,9 +91,6 @@ python src/train.py experiment=dreamer/atari100k environment.task=Breakout
 
 # R2-Dreamer (Barlow Twins, decoder-free)
 python src/train.py experiment=dreamer/atari100k algorithm=r2dreamer
-
-# DreamerV3 built from TorchRL's own components (see below)
-python src/train.py experiment=dreamer/atari100k algorithm=dreamer_torchrl
 
 # DreamerPro (prototypical assignment, decoder-free)
 python src/train.py experiment=dreamer/atari100k algorithm=dreamerpro
@@ -118,12 +116,13 @@ Experiments default to `200m`. Override with e.g. `algorithm/dreamer=50m`.
 
 | Pseudocode step | Where in code |
 |-----------------|---------------|
-| RSSM prior + posterior | [`rssm.py`](rssm.py) → `RSSM.forward()` |
-| World model losses (DreamerV3) | [`model/dreamerv3.py`](model/dreamerv3.py) → `DreamerV3._cal_grad()` |
-| Representation loss (R2Dreamer) | [`model/r2dreamer.py`](model/r2dreamer.py) → `R2Dreamer._compute_rep_losses()` |
-| Representation loss (DreamerPro) | [`model/dreamerpro.py`](model/dreamerpro.py) → `DreamerPro._compute_rep_losses()` |
-| Imagination rollout | [`model/dreamerv3.py`](model/dreamerv3.py) → `DreamerV3._imagine()` |
-| λ-return computation | [`model/dreamerv3.py`](model/dreamerv3.py) → `DreamerV3._lambda_return()` |
+| RSSM prior + posterior | TorchRL `RSSMPriorV3`, `RSSMPosteriorV3`, `RSSMRolloutV3` |
+| World model losses | TorchRL `DreamerV3ModelLoss` |
+| Representation loss (R2-Dreamer) | [`model/r2dreamer.py`](model/r2dreamer.py) → `representation_losses()` |
+| Representation loss (DreamerPro) | [`model/dreamerpro.py`](model/dreamerpro.py) → `representation_losses()` |
+| Imagination, λ-returns, actor loss | TorchRL `DreamerEnv`, `DreamerV3ActorLoss` |
+| Critic loss, also on replay | TorchRL `DreamerV3ValueLoss`, combined in `DreamerV3Loss` |
+| Gradient step, slow critic | TorchRL `DreamerV3OptimizationStepper`, `DreamerV3Optimizer`, `SoftUpdate` |
 | Latent write-back | [`buffer.py`](buffer.py) → `Buffer.update()` |
 | Sequence sampling | [`buffer.py`](buffer.py) → `Buffer.sample()` |
 | RSSM state across steps | [`dreamer.py`](dreamer.py) → `DreamerPolicy.forward()` |
@@ -158,92 +157,111 @@ Three design decisions required custom adaptation due to TorchRL conventions:
    `SliceSampler` slices near the write cursor cannot cover the newest steps,
    so without this queue fresh data is systematically under-sampled.
 
-### Performance flags
+### Choices
 
-`dreamer_config.perf` (see `configs/algorithm/dreamer.yaml`) gates speed
-optimisations behind independent flags. **The defaults are the optimisation
-ablation's `combined` setting**, like BBF's: `dreamer_config.compile:
-max-autotune`, `buffer_config.pin_memory: true`, `perf.amp: bf16`,
-`perf.cudnn_benchmark`, `perf.tf32` and `perf.channels_last` on;
-`static_pad`, `dedup_value` and `foreach_laprop` off. For the unoptimised port
-(full f32, eager) set `compile=false`, `perf.amp=off` and every flag `false`,
-as `scripts/sweeps/dreamer_optimisations_ablation.yaml`'s baseline does. `dreamer_config.compile` takes `true` (torch.compile's `default`
-mode, no CUDA graphs) or a mode string (`reduce-overhead`, `max-autotune`, …).
+| Option | Default | Alternative |
+|---|---|---|
+| `dreamer_config.image_networks` | `torchrl`: strided convolutions | `official`: max-pooling and upsampling, as in the official Atari config; about twice the time per update |
+| `dreamer_config.actor.unimix_ratio` | `0.01`, as in TorchRL and the paper's hyperparameter table | `0`, as in the official code |
+| `dreamer_config.decoder.detach` | `false` | `true`: the decoder is a probe and does not train the latents |
+| `dreamer_config.module_lrs` | `{}` | own learning rates by submodule, e.g. `{encoder: 1e-5}` |
 
-Roughly matching [NM512/r2dreamer](https://github.com/NM512/r2dreamer) takes
-the knobs it enables: `compile` in `reduce-overhead` mode, `tf32`, `amp: fp16`
-with a `GradScaler`, `pin_memory`, and `channels_last`, whose NHWC activations
-r2dreamer got implicitly from its input permute. This port's own additions
-(`static_pad`, `dedup_value`, `cudnn_benchmark`, `foreach_laprop`) are not part
-of it:
+One observation is supported, an image or a vector. TorchRL fixes the policy and value
+loss scales at 1 and updates the slow critic at every step.
 
-```bash
-# ~r2dreamer's speed settings
-python src/train.py experiment=dreamer/atari100k \
-    algorithm.dreamer_config.compile=reduce-overhead algorithm.dreamer_config.perf.tf32=true \
-    algorithm.dreamer_config.perf.amp=fp16 algorithm.dreamer_config.perf.channels_last=true \
-    algorithm.buffer_config.pin_memory=true
-python src/train.py experiment=dreamer/atari100k algorithm.dreamer_config.perf.amp=bf16   # official DreamerV3's scheme
-python src/train.py experiment=dreamer/atari100k \
-    algorithm.dreamer_config.perf.static_pad=true algorithm.dreamer_config.perf.dedup_value=true \
-    algorithm.dreamer_config.perf.cudnn_benchmark=true algorithm.dreamer_config.perf.foreach_laprop=true   # every port-specific tweak on
-python src/train.py experiment=dreamer/atari100k algorithm.dreamer_config.perf.channels_last=true    # NHWC convs (r2dreamer layout)
+### Speed
+
+| Option | Effect |
+|---|---|
+| `dreamer_config.compile` | `true`: the learner step is compiled around an RSSM scan and captured in a CUDA graph. `false`: eager. A string selects the torch.compile mode. The first compile takes minutes |
+| `dreamer_config.perf.amp` | `bf16`: bfloat16 autocast without gradient scaling, as in the official code. `"off"`: f32 |
+| `dreamer_config.perf.cudnn_benchmark`, `perf.tf32` | the PyTorch backend flags of these names |
+| `buffer_config.pin_memory` | samples the batch into page-locked memory, for an asynchronous copy to the GPU |
+
+All are on by default. Time per update on an RTX 2080 Ti (`12m`, batch 16 x 64, f32):
+
+| | compiled | eager | GPU memory, compiled |
+|---|---|---|---|
+| DreamerV3 | 141 ms | 435 ms | 3.3 GB |
+| R2-Dreamer | 114 ms | 425 ms | 2.7 GB |
+| DreamerPro | 223 ms | 749 ms | 4.8 GB |
+
+## Adding a variant
+
+A variant is a subclass of `DreamerV3` and a config that inherits `dreamer.yaml`. Only
+these hooks are overridden; imagination, actor, critic, optimiser and compilation stay
+untouched:
+
+| Hook | For |
+|---|---|
+| `build_encoder`, `build_decoder`, `build_rssm` | replacing a network. The RSSM adapts to the encoder's output size |
+| `build_extra` | the variant's own modules, as plain attributes. They are optimised if they require a gradient, and checkpointed |
+| `representation_losses(post)` | its losses and metrics, from the posterior rollout |
+| `before_update(sample)` | EMA targets and schedules, before each gradient step |
+| `param_groups` | optimiser groups, if `module_lrs` in the config is not enough |
+
+Example: Dreamer-CDP predicts the encoder's embedding from the recurrent state, uses the
+decoder as a probe only, and trains encoder and RSSM at their own learning rates.
+
+```python
+class DreamerCDP(DreamerV3):
+    def build_extra(self, config):
+        self.predictor = nn.Linear(self.belief_dim, self.embed_dim)
+
+    def representation_losses(self, post):
+        prediction = self.predictor(post["next", "belief"])
+        target = post["next", "encoded_latents"].detach()
+        return {"dyn_deter": 1 - F.cosine_similarity(prediction, target, dim=-1).mean()}, {}
 ```
 
-| flag | file | what it toggles | numerics | reusable for DQN/DDPG/A2C? |
-|---|---|---|---|---|
-| `static_pad` | `networks.py` `Conv2dSamePad` | native `padding=k//2` conv vs. r2dreamer's runtime `F.pad` + copy | identical | No|
-| `dedup_value` | `model/dreamerv3.py` `_cal_grad` | the *target* value forward only: reuses the trainable forward's mode vs. r2dreamer's separate (redundant, same weights) `_frozen_value` forward. The value/repval losses always reuse a single trainable forward for both `log_prob` terms — r2dreamer never duplicated that call, so this part isn't flag-gated. | identical | No |
-| `cudnn_benchmark` | `model/dreamerv3.py` | `torch.backends.cudnn.benchmark` (r2dreamer leaves it commented out at `train.py:17`, so `false` = its effective behaviour: the PyTorch default) | identical | Yes — a global PyTorch backend flag; would help any conv-heavy algorithm with static shapes |
-| `tf32` | `model/dreamerv3.py` | `float32_matmul_precision="high"` for f32 ops outside the autocast region. **Not a change over r2dreamer** — it sets the same thing unconditionally at `train.py:18`, so `true` is parity and `false` runs *below* upstream | identical | Yes — same story as `cudnn_benchmark`|
-| `amp` | `model/dreamerv3.py` `update` | mixed-precision scheme, not a boolean: `bf16` = bfloat16 autocast with no gradient scaling (official DreamerV3); `fp16` = float16 autocast + `GradScaler` (r2dreamer parity — fp16's 5-bit exponent underflows, so the scaling is required); `off` = full f32. A plain switch only because `RMSNormF32` keeps f32 norm weights and upcasts internally; norms constructed in bf16 would couple to it. Quote `"off"` in YAML — bare `off` is a YAML boolean; `perf.amp=off` on the CLI is fine. | differs | Partially — autocast/`GradScaler` is standard PyTorch AMP and would work for any algorithm's forward/backward |
-| `foreach_laprop` | `src/components/optim/laprop.py` | batched `torch._foreach_*` optimiser step vs. r2dreamer's original per-parameter loop | identical on f32 params (verified by `tests/test_laprop.py`) | No|
-| `channels_last` | `model/dreamerv3.py`, `networks.py` `ConvEncoder` | NHWC conv weights (converted once in `__init__`) + NHWC encoder input. **Part of the r2dreamer-like setting:** r2dreamer's `permute(0, 3, 1, 2)` on its channel-last input already made every conv activation NHWC in memory (with NCHW weights); this port's TorchRL NCHW input leaves only the first encoder conv + pool NCHW, since `RMSNorm2D`'s permute and the decoder's `(B, H, W, C)` permute switch everything after to NHWC. Same knob as BBF's `algorithm.channels_last`. Under `compile`, inductor's `layout_optimization` already picks NHWC for convs, so expect little gain there | identical to float tolerance (`tests/test_dreamer_channels_last.py`) | Yes — any conv net; BBF has it |
+```yaml
+defaults: [dreamer, _self_]
+dreamer_config:
+  _target_: src.algorithms.dreamer.model.DreamerCDP
+  decoder: {detach: true}
+  module_lrs: {encoder: 6e-6, prior: 4e-4, posterior: 4e-4, predictor: 4e-4}
+  loss_scales: {dyn_deter: 500.0}   # weights the loss of that name
+```
 
-One more speed knob lives outside `perf`, on the buffer it configures:
-`buffer_config.pin_memory` (`buffer.py`) stages a sampled batch in page-locked
-host memory so the CPU→GPU copy is async. Numerics-identical; on by default
-(r2dreamer pins whenever replay lives on the CPU). (r2dreamer's
-`storage_device` defaults to the training device, so there the copy never
-happens; this port keeps replay on the CPU.)
+What else a variant can use, with gradients except for the slow critic:
 
-(Two places run f32 inside an otherwise bf16 model, both following r2dreamer
-rather than official DreamerV: act() and RSSM Carry)
+- `post`: observation, action, reward, episode flags, embedding, prior and posterior
+  logits, state (z_t) and belief (h_t) for every step. The docstring of
+  `representation_losses` has the keys. `self.features(post)` is what the heads read.
+- `self.prior(state, belief, action)`: one open-loop step, for multi-step prediction.
+- `self.reward_head`, `self.cont_head`, `self.critic`: logits on any latent.
+  `self.slow_value(belief, state)`: the slow critic's value, as a target.
+- `self.observe(sample)`: encode and roll out another view of the batch, as DreamerPro does.
 
-**Additionally one big speed improvement is using `max-autotune` for the torch compile type, which can be set in the dreamer config file.**
+Rules that keep the compiled step correct:
 
-## The TorchRL version (`algorithm=dreamer_torchrl`)
+- `representation_losses` is traced once. Keep it free of Python side effects and of
+  shapes that depend on the data (`x[mask]`); read `config` in `build_extra`.
+- Whatever changes between updates is a parameter or a buffer that `before_update`
+  changes in place.
+- Losses are returned unweighted. Their names must be exactly the variant's non-zero
+  `loss_scales`; anything else raises an error.
+- A `build_rssm` that returns other classes than `RSSMPriorV3` and `RSSMPosteriorV3` works
+  if they keep their call signatures and `RSSMPriorV3._update_belief`, but then TorchRL
+  unrolls the sequence instead of scanning it, which makes compiling slower.
 
-`DreamerV3TorchRL` follows TorchRL's own recipe
-([`sota-implementations/dreamer_v3`](https://github.com/pytorch/rl/tree/v0.15.0/sota-implementations/dreamer_v3)).
-The RSSM, heads, losses, optimiser, slow critic and update step are TorchRL's public
-classes; `model/dreamerv3_torchrl.py` only wires them up. Environments, replay, evaluation
-and logging are the same as for the hand-written port, so the two are directly comparable.
-R2-Dreamer and DreamerPro build on the hand-written port, which stays the default.
-
-| | hand-written port | TorchRL version |
-|---|---|---|
-| Image networks | official Atari config (max-pooling, upsampling) | TorchRL's strided convolutions; `dreamer_config.image_networks=official` selects the official ones |
-| Continuation target | episode end; discount applied in imagination | discounted by 1 - 1/333, as in the official default |
-| Unimix on the discrete actor | none, as in the official code | 1%, as in TorchRL and the paper's hyperparameter table |
-| `compile: true` | `torch.compile` of the update | update compiled around an RSSM scan, captured in a CUDA graph |
-
-Time per update on an RTX 2080 Ti (`12m`, batch 16 x 64, f32, `compile: true`): 325 ms and
-9.7 GB for the port, 286 ms and 9.9 GB for the TorchRL version with the official image
-networks, 140 ms and 3.4 GB with TorchRL's. The first compile takes minutes.
-
-It supports one observation (image or vector) and `perf.amp` `off` or `bf16`.
+`tests/test_dreamer.py` holds this example and a JEPA-style variant with a new encoder, an
+EMA target and open-loop rollouts.
 
 ## Parity with the official code
 
 `scripts/lena_dreamer/official_parity.py` loads the same weights and batch into this
-port and the official JAX code and compares losses, gradients and optimiser steps
-(`impl=torchrl` checks the TorchRL version).
-Runs before 2026-12-28 used three things the official code does not: a KL on raw
-instead of unimix logits, the Gumbel-softmax gradient for latent samples (both fixed
-upstream in r2dreamer 7a93691), and 1% unimix on the discrete actor.
+implementation and the official JAX code and compares losses, gradients and optimiser
+steps. With the official image networks and no actor unimix, the largest relative
+difference is 4e-4.
 
 ## Experimental results
+
+**All results below are from the hand-written port that this implementation replaced on
+2026-12-30.** The new one has no benchmark scores yet. The port's runs before 2026-12-28 also
+had three deviations from the official code that lowered the Atari scores: a KL on raw
+instead of unimix logits, the Gumbel-softmax gradient for latent samples, and 1% unimix on
+the discrete actor. Its last version is 39ad378.
 
 **DMC benchmark (`dmc-v1`).** DreamerV3 (DMC Proprio, eager fp32) at 500k agent steps, 3 seeds: walker-walk 942, walker-run 545, quadruped-run 403, finger-turn_hard 920, reacher-hard 957, hopper-hop 29 (two seeds stuck near 0). Full table with published references: [docs/evaluation.md](../../../docs/evaluation.md#dmc-proprio--six-more-tasks-dmc-v1); per-seed curves in [`results/dmc/dreamer/`](../../../results/dmc/dreamer/).
 
@@ -273,7 +291,7 @@ at every step — that bug scored 0.0 across 100 Jamesbond episodes against a
 **Benchmarks.** The paper reports dm_control on two suites, and both are
 implemented: `experiment=dreamer/atari100k` (pixels, 200M preset) and
 `experiment=dreamer/dmc` (DMC **Proprio** — state observations, 12M preset,
-`encoder/decoder mlp_keys: observation`, `cnn_keys: '$^'`). The proprio stack is
+`encoder.mlp_keys: observation`, `cnn_keys: '$^'`). The proprio stack is
 shared with `ppo/dmc` and `tdmpc2/dmc`, so the three are directly comparable on
 a task. DMC Vision would additionally need `from_pixels` plumbed through
 `_make_dmc_env` and a working MUJOCO_GL renderer.
@@ -282,8 +300,7 @@ a task. DMC Vision would additionally need `from_pixels` plumbed through
 tile) and `video/agent` (gameplay) are logged on their own `video/frame` axis at
 `algorithm.world_model_video_log_every` / `agent_video_log_every` environment
 frames; `0` disables either. Both are automatically skipped on stacks with no
-image observation — on DMC Proprio the decoder has no CNN head, so there is
-nothing to reconstruct and nothing to record.
+image observation, and the first also without a decoder.
 
 The official DreamerV3 code trains 10 % past the Atari100k budget
 (`run.steps: 1.1e5`) and relies on `summary_max_step` to cut the headline

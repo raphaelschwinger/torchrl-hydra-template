@@ -8,6 +8,8 @@ Usage:
 """
 from __future__ import annotations
 
+import os
+
 import hydra
 from omegaconf import DictConfig
 
@@ -29,14 +31,11 @@ def _train(cfg: DictConfig) -> dict[str, float]:
     from src.utils.instantiate import build_trainer
     from src.utils.seeding import seed_everything
 
-    # Must run before seed_everything() (the first CUDA call in the process)
-    # — see perf_flags.configure_env's docstring for why this can't wait
-    # until the Dreamer model is constructed.
-    algo_target = str(cfg.algorithm.get("_target_", ""))
-    if algo_target.startswith("src.algorithms.dreamer."):
-        from src.algorithms.dreamer.perf_flags import configure_env
-
-        configure_env()
+    # Growing memory segments avoid the fragmentation that Dreamer's compiled step
+    # causes. The CUDA allocator reads this once, at the first CUDA call, which is
+    # seed_everything(), so it cannot wait until the model is built.
+    if str(cfg.algorithm.get("_target_", "")).startswith("src.algorithms.dreamer."):
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
     seed_everything(int(cfg.trainer.seed))
 

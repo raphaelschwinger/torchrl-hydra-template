@@ -123,9 +123,6 @@ class DreamerAlgorithm(BaseAlgorithm):
         self._last_video_frame = 0
         self._last_agent_video_frame = 0
         self._metrics_accum: dict[str, list[float]] = {}
-        # Set in setup(): the world-model video reconstructs an image, so it only
-        # exists when the decoder actually has a CNN head (pixel observations).
-        self._world_model_video_enabled = False
         self._video_axis_declared = False
         self._make_env: Callable[[], EnvBase] | None = None
 
@@ -147,15 +144,6 @@ class DreamerAlgorithm(BaseAlgorithm):
         # 2. Instantiate the Policy Wrappers
         self._explore_policy = DreamerPolicy(self.model, explore=True).to(self.device)
         self._eval_policy = DreamerPolicy(self.model, explore=False).to(self.device)
-
-        # `decoder` exists whenever loss_scales.recon > 0, on proprio stacks too —
-        # what decides whether a video can be rendered is the decoder having a CNN
-        # head. On DMC Proprio the key regexes select `observation` and match no
-        # image key, so `cnn_shapes` is empty and there is nothing to reconstruct.
-        decoder = getattr(self.model, "decoder", None)
-        self._world_model_video_enabled = bool(
-            decoder is not None and "image" in getattr(decoder, "cnn_shapes", {})
-        )
 
         # 3. Create a Sequence-Aware Replay Buffer
         self.replay_buffer = Buffer(self.buffer_config)
@@ -211,7 +199,7 @@ class DreamerAlgorithm(BaseAlgorithm):
                 self._video_axis_declared = True
 
             if (
-                self._world_model_video_enabled
+                self.model.renders_video
                 and self.world_model_video_log_every > 0
                 and self._collected_frames - self._last_video_frame
                 >= self.world_model_video_log_every
@@ -318,32 +306,15 @@ class DreamerAlgorithm(BaseAlgorithm):
         return self._explore_policy
 
     def _get_training_state(self) -> TrainingState:
-        from src.algorithms.dreamer.tools import recursively_collect_optim_state_dict
-
-        # TorchRL's DreamerV3 keeps the warm-up inside its optimiser.
-        if hasattr(self.model, "optim_state_dict"):
-            return TrainingState(
-                step=self._collected_frames,
-                policy_state_dict=self.model.state_dict(),
-                optimizer_state_dict=self.model.optim_state_dict(),
-            )
         return TrainingState(
             step=self._collected_frames,
             policy_state_dict=self.model.state_dict(),
-            optimizer_state_dict=recursively_collect_optim_state_dict(self.model),
-            extra={"scheduler": self.model._scheduler.state_dict()},
+            optimizer_state_dict=self.model.optim_state_dict(),
         )
 
     def _load_training_state(self, state: TrainingState) -> None:
-        from src.algorithms.dreamer.tools import recursively_load_optim_state_dict
-
         self.model.load_state_dict(state.policy_state_dict)
-        if hasattr(self.model, "load_optim_state_dict"):
-            self.model.load_optim_state_dict(state.optimizer_state_dict)
-        else:
-            recursively_load_optim_state_dict(self.model, state.optimizer_state_dict)
-        if state.extra and "scheduler" in state.extra:
-            self.model._scheduler.load_state_dict(state.extra["scheduler"])
+        self.model.load_optim_state_dict(state.optimizer_state_dict)
         self._collected_frames = state.step
         self._next_update_target = self._collected_frames + self._frames_per_update
 

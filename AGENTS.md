@@ -26,7 +26,6 @@ Implemented experiments:
 | TD-MPC2   | dmc cheetah-run | `experiment=tdmpc2/dmc`      |
 | DreamerV3 | ALE/Jamesbond-v5<br>(Atari100k) | `experiment=dreamer/atari100k` |
 | DreamerV3 | DMC cheetah-run<br>(proprio) | `experiment=dreamer/dmc` |
-| DreamerV3 (TorchRL components) | either Dreamer experiment | `experiment=dreamer/atari100k algorithm=dreamer_torchrl` |
 | Rainbow (standard) | ALE/Jamesbond-v5<br>(Atari100k) | `experiment=rainbow/atari100k_standard` |
 | DER (Rainbow) | ALE/Jamesbond-v5<br>(Atari100k) | `experiment=rainbow/atari100k` |
 | BBF       | ALE/Jamesbond-v5<br>(Atari100k) | `experiment=bbf/atari100k` |
@@ -92,22 +91,16 @@ whose annealed discount and horizon would otherwise force a recompile on every
 gradient step. `compile` takes `false`, `true` (torch.compile's `default` mode)
 or a mode string (`max-autotune`, ...), the same spelling as Dreamer's
 `dreamer_config.compile`.
-`algorithm=dreamer_torchrl` is DreamerV3 assembled from TorchRL's own DreamerV3 classes
-(`model/dreamerv3_torchrl.py`), sharing envs, replay and evaluation with the hand-written
-port. Keep it a thin wiring layer: fix the algorithm in TorchRL, not there.
-DreamerV3's speed knobs default to its optimisation ablation's combined
-setting, like BBF's: `dreamer_config.compile: max-autotune` (`false` = eager;
-`true` means torch.compile's `default` mode, any string is passed through as the
-mode), `buffer_config.pin_memory: true`, and `perf.amp: bf16`,
-`perf.cudnn_benchmark`, `perf.tf32`, `perf.channels_last` on (`static_pad`,
-`dedup_value`, `foreach_laprop` off). Smoke tests and CPU runs override
-`compile=false`. The Dreamer README lists the
-combination that roughly matches NM512/r2dreamer (`compile: reduce-overhead`,
-`perf.tf32`, `perf.amp: fp16`, `pin_memory`, `perf.channels_last`).
-`perf.channels_last` mirrors BBF's knob: NHWC conv weights (converted once in
-`DreamerV3.__init__`, before `clone_and_freeze` aliases parameter storage) plus
-an NHWC encoder input. Keep `PerfFlags` in `perf_flags.py` in sync
-with `configs/algorithm/dreamer.yaml`.
+There is one DreamerV3 (`src/algorithms/dreamer/model/dreamerv3.py`), assembled from
+TorchRL's own DreamerV3 classes. Keep it a thin wiring layer: fix the algorithm in
+TorchRL, not there. R2-Dreamer, DreamerPro and any further variant subclass it and
+override its hooks, never `_build_learner` or the update; see "Adding a variant" in the
+Dreamer README. After a change to it, run `scripts/lena_dreamer/official_parity.py`,
+which compares it with the official JAX code.
+Its speed knobs are on by default: `dreamer_config.compile: true` (the learner step
+compiled around an RSSM scan and captured in a CUDA graph; `false` = eager, a string =
+that torch.compile mode), `buffer_config.pin_memory`, `perf.amp: bf16`,
+`perf.cudnn_benchmark` and `perf.tf32`. Smoke tests and CPU runs override `compile=false`.
 
 ## Design principles
 
@@ -594,7 +587,7 @@ python src/train.py experiment=rainbow/atari100k   # DER on Atari-100k Jamesbond
 python src/train.py experiment=rainbow/atari100k_standard  # standard Rainbow, same budget
 python src/train.py experiment=dreamer/atari100k   # DreamerV3 on Atari-100k Jamesbond (GPU)
 python src/train.py experiment=dreamer/dmc         # DreamerV3 on DMC cheetah-run, proprio (GPU)
-python src/train.py experiment=dreamer/atari100k algorithm=dreamer_torchrl  # TorchRL's DreamerV3 components
+python src/train.py experiment=dreamer/atari100k algorithm=r2dreamer  # a variant (also: dreamerpro)
 python src/train.py experiment=bbf/atari100k       # BBF on Atari-100k Jamesbond (RR2, GPU)
 python src/train.py experiment=bbf/atari100k_rr8   # BBF flagship RR8 (~4x compute)
 

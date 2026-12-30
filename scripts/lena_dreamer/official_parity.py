@@ -1,4 +1,4 @@
-"""Numeric parity of this port with the official JAX DreamerV3, on CPU.
+"""Numeric parity of our DreamerV3 with the official JAX code, on CPU.
 
 Loads identical weights and an identical replay batch into both code bases,
 replaces categorical sampling by the argmax in both (the straight-through
@@ -6,23 +6,14 @@ gradient is kept), and compares every loss, every parameter gradient, and the
 parameters after several optimiser steps.
 
     git clone https://github.com/danijar/dreamerv3 OFFICIAL   # e01491f
-    python scripts/lena_dreamer/official_parity.py OFFICIAL official.contdisc=false
+    python scripts/lena_dreamer/official_parity.py OFFICIAL
 
-Further KEY=VALUE pairs override the port's dreamer_config, or the official agent config
-with the prefix `official.`. The official continuation head learns the discounted
-target (contdisc), the port multiplies by the discount instead. With
-`official.contdisc=false` everything else matches, up to a factor 1 - 1/333 on the
-policy and value losses, which the official code only adds in that mode.
-
-`impl=torchrl` checks algorithm=dreamer_torchrl (TorchRL's DreamerV3 components) instead,
-with the official image networks and without actor unimix. It learns the discounted
-continuation target like the official code, so it needs no `official.contdisc` override:
-
-    python scripts/lena_dreamer/official_parity.py OFFICIAL impl=torchrl
+Runs with the official image networks and without actor unimix, which the official code
+does not apply. Further KEY=VALUE pairs override our dreamer_config, or the official agent
+config with the prefix `official.`.
 
 Needs torch, torchrl, omegaconf and the official requirements in one venv.
 """
-import functools
 import os
 import pathlib
 import sys
@@ -39,32 +30,23 @@ import numpy as np
 import optax
 import ruamel.yaml as yaml
 import torch
+import torchrl.modules.models.model_based as model_based
 from omegaconf import OmegaConf
 from tensordict import TensorDict
+from torchrl.data import Composite, OneHot, Unbounded
+from torchrl.modules.distributions import OneHotCategorical
 
 import embodied.jax.nets as nn
 import embodied.jax.outs as outs
 from dreamerv3.agent import Agent
-from src.algorithms.dreamer.model.dreamerv3 import DreamerV3
+from src.algorithms.dreamer.model import DreamerV3
 
-TORCHRL = "impl=torchrl" in sys.argv[2:]
-OVERRIDES = [a.split("=", 1) for a in sys.argv[2:] if not a.startswith("impl=")]
+OVERRIDES = [a.split("=", 1) for a in sys.argv[2:]]
 B, T, ACTIONS, STEPS = 3, 10, 6, 4
 DETER, HIDDEN, STOCH, CLASSES, DEPTH, UNITS = 64, 16, 32, 8, 4, 16
 
 nn.COMPUTE_DTYPE = jnp.float32
 outs.Categorical.sample = lambda self, seed, shape=(): jnp.argmax(self.logits, -1)
-torch.multinomial = lambda p, n, **kw: p.argmax(-1, keepdim=True)
-gumbel = torch.nn.functional.gumbel_softmax
-
-
-def gumbel_argmax(logits, tau=1.0, hard=True, dim=-1):
-    """For checking old revisions: the Gumbel path with its noise set to zero."""
-    p = torch.softmax(logits / tau, dim)
-    return torch.nn.functional.one_hot(p.argmax(dim), p.shape[dim]).to(p.dtype) - p.detach() + p
-
-
-torch.nn.functional.gumbel_softmax = gumbel_argmax
 
 
 def official():
@@ -88,111 +70,30 @@ def official():
     return agent
 
 
-def port():
+def ours():
+    """Our model, with argmax in place of every draw."""
     cfg = OmegaConf.merge(
         {"trainer": {"accelerator": "cpu", "num_envs": 1, "total_frames": 1000},
          "model": {"deter": DETER, "hidden": HIDDEN, "discrete": CLASSES, "depth": DEPTH,
-                   "units": UNITS, "act": "SiLU", "norm": True}},
+                   "units": UNITS}},
         OmegaConf.load(ROOT / "configs/algorithm/dreamer.yaml")).dreamer_config
     cfg.rssm.stoch = STOCH
-    cfg.compile = False
     cfg.warmup = 0
-    cfg.perf = {"amp": "off", "tf32": False, "cudnn_benchmark": False, "channels_last": False}
-
+    cfg.image_networks = "official"
+    cfg.actor.unimix_ratio = 0.0
     cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(
         [f"{k}={v}" for k, v in OVERRIDES if not k.startswith("official.")]))
 
-    if TORCHRL:
-        return TorchRLPort(cfg)
+    def argmax_sample(logits, unimix=0.0, uniform=None):
+        p = model_based._unimix_probs(logits, unimix)
+        return torch.nn.functional.one_hot(p.argmax(-1), p.shape[-1]).to(p.dtype) + p - p.detach()
 
-    class Act:
-        n, shape = ACTIONS, (ACTIONS,)
+    def argmax_action(dist, *args, **kwargs):
+        return torch.nn.functional.one_hot(dist.logits.argmax(-1), dist.logits.shape[-1])
 
-    image = type("S", (), {"shape": (3, 64, 64)})()
-    return DreamerV3(cfg, {"image": image}, Act())
-
-
-class TorchRLPort:
-    """DreamerV3TorchRL with the few attributes main() uses."""
-
-    def __init__(self, cfg):
-        import torchrl.modules.models.model_based as model_based
-        from torchrl.data import Composite, OneHot, Unbounded
-        from torchrl.modules.distributions import OneHotCategorical
-
-        from src.algorithms.dreamer.model.dreamerv3_torchrl import DreamerV3TorchRL
-
-        def argmax_sample(logits, unimix=0.0, uniform=None):
-            p = model_based._unimix_probs(logits, unimix)
-            return torch.nn.functional.one_hot(p.argmax(-1), p.shape[-1]).to(p.dtype) + p - p.detach()
-
-        def argmax_action(dist, *args, **kwargs):
-            return torch.nn.functional.one_hot(dist.logits.argmax(-1), dist.logits.shape[-1])
-
-        model_based._straight_through_categorical = argmax_sample
-        OneHotCategorical.sample = OneHotCategorical.rsample = argmax_action
-
-        cfg.image_networks = "official"
-        cfg.actor.dist.disc.unimix_ratio = 0.0
-        self.model = DreamerV3TorchRL(
-            cfg, Composite(image=Unbounded((3, 64, 64))), OneHot(ACTIONS))
-        parts = vars(self.model._parts)
-        self.value_loss = parts.pop("value_loss")
-        self._named_params = {
-            f"{part}.{k}": v for part, m in parts.items() for k, v in m.named_parameters()}
-        self._named_params.update({
-            "value." + ".".join(k): v for k, v in self.value_loss.value_model_params.items(True, True)
-            if isinstance(v, torch.nn.Parameter)})
-        optimizer, step = self.model.optimizer, self.model.optimizer.step
-
-        def spy():
-            self._post_grad_hook()
-            step()
-
-        optimizer.step = spy
-
-    def sync_slow_value(self):
-        self.value_loss.target_value_model_params.data.update_(self.value_loss.value_model_params.data)
-
-    def update(self, td, initial):
-        return self.model.update(td, initial)
-
-
-def torchrl_names(params):
-    """Like names(), for the TorchRL modules. Same feature order and block layout."""
-    out = names(params)
-    lin = lambda x: x.T
-    same = lambda x: x
-    dense = {f"dyn/dynin{i}": f"prior.rnn.{p}_projection.0"
-             for i, p in enumerate(("belief", "state", "action"))}
-    norms = {f"dyn/dynin{i}norm": f"prior.rnn.{p}_projection.1"
-             for i, p in enumerate(("belief", "state", "action"))}
-    norms["dyn/dynhid0norm"] = "prior.rnn.hidden_layers.1"
-    for i in range(2):
-        dense[f"dyn/prior{i}"] = f"prior.rnn_to_prior_projector.{3 * i}"
-        norms[f"dyn/prior{i}norm"] = f"prior.rnn_to_prior_projector.{3 * i + 1}"
-    dense["dyn/priorlogit"] = "prior.rnn_to_prior_projector.6"
-    dense["dyn/obslogit"] = "posterior.obs_rnn_to_post_projector.3"
-    norms["dyn/obs0norm"] = "posterior.obs_rnn_to_post_projector.1"
-    heads = dict(rew=("reward.model", 1), con=("cont.model", 1),
-                 pol=("actor.module.0.module.backbone.model", 3), val=("value.module.0.module.model", 3))
-    for o, (p, layers) in heads.items():
-        for i in range(layers):
-            dense[f"{o}/mlp/linear{i}"] = f"{p}.{3 * i}"
-            norms[f"{o}/mlp/norm{i}"] = f"{p}.{3 * i + 1}"
-        last = next(k for k in params if k.startswith(f"{o}/head") and k.endswith("/kernel"))
-        dense[last[:-7]] = "actor.module.0.module.logits_head" if o == "pol" else f"{p}.{3 * layers}"
-    for k, p in dense.items():
-        out[f"{k}/kernel"], out[f"{k}/bias"] = (f"{p}.weight", lin), (f"{p}.bias", lambda x: x.reshape(-1))
-    for k, p in norms.items():
-        out[f"{k}/scale"] = (f"{p}.weight", same)
-    for k, p in {"dyn/dynhid0": "prior.rnn.hidden_layers.0", "dyn/dyngru": "prior.rnn.gates"}.items():
-        out[f"{k}/kernel"], out[f"{k}/bias"] = (f"{p}.weight", same), (f"{p}.bias", same)
-    obs0 = "posterior.obs_rnn_to_post_projector.0"
-    out["dyn/obs0/kernel"] = (f"{obs0}.weight", out["dyn/obs0/kernel"][1])
-    out["dyn/obs0/bias"] = (f"{obs0}.bias", same)
-    rename = lambda p: p.replace("encoder.encoders.0.", "encoder.").replace("decoder._cnn.", "decoder.")
-    return {k: (rename(p), f) for k, (p, f) in out.items()}
+    model_based._straight_through_categorical = argmax_sample
+    OneHotCategorical.sample = OneHotCategorical.rsample = argmax_action
+    return DreamerV3(cfg, Composite(image=Unbounded((3, 64, 64))), OneHot(ACTIONS))
 
 
 def batch():
@@ -214,70 +115,79 @@ def batch():
 
 
 def names(params):
-    """official parameter name -> (port name, official array -> port array)."""
+    """official parameter name -> (our name, official array -> our array)."""
     lin = lambda x: x.T
     blk = lambda x: x.transpose(2, 1, 0)
     conv = lambda x: x.transpose(3, 2, 0, 1)
     same = lambda x: x
-    # Heads: the official feature is [deter, stoch], the port's [stoch, deter].
-    head = lambda x: np.concatenate([x[DETER:], x[:DETER]], 0).T
+    flat = lambda x: x.reshape(-1)
 
-    def obs0(x):  # the official encoder flattens (H, W, C), the port (C, H, W)
+    def obs0(x):  # the official encoder flattens (H, W, C), ours (C, H, W)
         d, e = x[:DETER], x[DETER:]
         e = e.reshape(4, 4, -1, x.shape[1]).transpose(2, 0, 1, 3).reshape(-1, x.shape[1])
         return np.concatenate([d, e], 0).T
 
     out = {}
 
-    def add(o, p, f):
+    def add(o, p, f, bias=same):
         out[f"{o}/kernel"] = (f"{p}.weight", f)
-        out[f"{o}/bias"] = (f"{p}.bias", same)
+        out[f"{o}/bias"] = (f"{p}.bias", bias)
 
     def norm(o, p):
         out[f"{o}/scale"] = (f"{p}.weight", same)
 
-    for i in range(3):
-        add(f"dyn/dynin{i}", f"rssm._deter_net._dyn_in{i}.0", lin)
-        norm(f"dyn/dynin{i}norm", f"rssm._deter_net._dyn_in{i}.1")
-    add("dyn/dynhid0", "rssm._deter_net._dyn_hid.dyn_hid_0", blk)
-    norm("dyn/dynhid0norm", "rssm._deter_net._dyn_hid.norm_0")
-    add("dyn/dyngru", "rssm._deter_net._dyn_gru", blk)
+    for i, p in enumerate(("belief", "state", "action")):
+        add(f"dyn/dynin{i}", f"prior.rnn.{p}_projection.0", lin)
+        norm(f"dyn/dynin{i}norm", f"prior.rnn.{p}_projection.1")
+    add("dyn/dynhid0", "prior.rnn.hidden_layers.0", same)
+    norm("dyn/dynhid0norm", "prior.rnn.hidden_layers.1")
+    add("dyn/dyngru", "prior.rnn.gates", same)
     for i in range(2):
-        add(f"dyn/prior{i}", f"rssm._img_net.img_net_{i}", lin)
-        norm(f"dyn/prior{i}norm", f"rssm._img_net.img_net_n_{i}")
-    add("dyn/priorlogit", "rssm._img_net.img_net_logit", lin)
-    add("dyn/obs0", "rssm._obs_net.obs_net_0", obs0)
-    norm("dyn/obs0norm", "rssm._obs_net.obs_net_n_0")
-    add("dyn/obslogit", "rssm._obs_net.obs_net_logit", lin)
+        add(f"dyn/prior{i}", f"prior.rnn_to_prior_projector.{3 * i}", lin)
+        norm(f"dyn/prior{i}norm", f"prior.rnn_to_prior_projector.{3 * i + 1}")
+    add("dyn/priorlogit", "prior.rnn_to_prior_projector.6", lin, flat)
+    add("dyn/obs0", "posterior.obs_rnn_to_post_projector.0", obs0)
+    norm("dyn/obs0norm", "posterior.obs_rnn_to_post_projector.1")
+    add("dyn/obslogit", "posterior.obs_rnn_to_post_projector.3", lin, flat)
     for i in range(4):
-        add(f"enc/cnn{i}", f"encoder.encoders.0.layers.{4 * i}", conv)
-        norm(f"enc/cnn{i}norm", f"encoder.encoders.0.layers.{4 * i + 2}")
-    add("dec/sp0", "decoder._cnn.sp0", blk)
-    add("dec/sp1", "decoder._cnn.sp1.0", lin)
-    norm("dec/sp1norm", "decoder._cnn.sp1.1")
-    add("dec/sp2", "decoder._cnn.sp2", lambda x: x.reshape(x.shape[0], -1).T)
-    out["dec/sp2/bias"] = ("decoder._cnn.sp2.bias", lambda x: x.reshape(-1))
-    norm("dec/spnorm", "decoder._cnn.sp_norm.0")
+        add(f"enc/cnn{i}", f"encoder.layers.{4 * i}", conv)
+        norm(f"enc/cnn{i}norm", f"encoder.layers.{4 * i + 2}")
+    add("dec/sp0", "decoder.sp0", blk)
+    add("dec/sp1", "decoder.sp1.0", lin)
+    norm("dec/sp1norm", "decoder.sp1.1")
+    add("dec/sp2", "decoder.sp2", lambda x: x.reshape(x.shape[0], -1).T, flat)
+    norm("dec/spnorm", "decoder.sp_norm.0")
     for j, i in enumerate((2, 1, 0)):
-        add(f"dec/conv{i}", f"decoder._cnn.layers.{4 * j + 1}", conv)
-        norm(f"dec/conv{i}norm", f"decoder._cnn.layers.{4 * j + 2}")
-    add("dec/imgout", "decoder._cnn.layers.13", conv)
-    heads = dict(rew=("reward", "reward", 1), con=("cont", "cont", 1),
-                 pol=("actor", "actor", 3), val=("value", "value", 3))
-    for o, (p, n, layers) in heads.items():
+        add(f"dec/conv{i}", f"decoder.layers.{4 * j + 1}", conv)
+        norm(f"dec/conv{i}norm", f"decoder.layers.{4 * j + 2}")
+    add("dec/imgout", "decoder.layers.13", conv)
+    actor = "actor.module.0.module"
+    heads = dict(rew=("reward_head.model", 1, "reward_head.model.3"),
+                 con=("cont_head.model", 1, "cont_head.model.3"),
+                 pol=(f"{actor}.backbone.model", 3, f"{actor}.logits_head"),
+                 val=("critic.model", 3, "critic.model.9"))
+    for o, (p, layers, last) in heads.items():
         for i in range(layers):
-            add(f"{o}/mlp/linear{i}", f"{p}.mlp.layers.{n}_linear{i}", head if i == 0 else lin)
-            norm(f"{o}/mlp/norm{i}", f"{p}.mlp.layers.{n}_norm{i}")
+            add(f"{o}/mlp/linear{i}", f"{p}.{3 * i}", lin)
+            norm(f"{o}/mlp/norm{i}", f"{p}.{3 * i + 1}")
         key = next(k for k in params if k.startswith(f"{o}/head") and k.endswith("/kernel"))
-        out[key] = (f"{p}.last.weight", lin)
-        out[key.replace("/kernel", "/bias")] = (f"{p}.last.bias", lambda x: x.reshape(-1))
+        add(key[:-7], last, lin, flat)
     missing = set(params) ^ set(out)
     assert not missing, sorted(missing)
     return out
 
 
+def slow_critic(model):
+    """The slow critic's parameters in the order of `critic.parameters()`."""
+    slow = dict(model.slow_critic.named_buffers()) | dict(model.slow_critic.named_parameters())
+    names_ = [k.replace(".", "_") for k, _ in model.critic.named_parameters()]
+    found = [next(v for k, v in slow.items() if k.replace(".", "_").endswith(n)) for n in names_]
+    assert len(set(map(id, found))) == len(names_)
+    return found
+
+
 def main():
-    ours, theirs, data = port(), official(), batch()
+    model, theirs, data = ours(), official(), batch()
     obs = {k: jnp.asarray(data[k]) for k in ("image", "reward", "is_first", "is_last", "is_terminal")}
     carry = ({}, dict(deter=jnp.asarray(data["deter"]), stoch=jnp.asarray(data["stoch"])), {})
     prevact = {"action": jnp.asarray(data["prevact"], jnp.int32)}
@@ -299,21 +209,17 @@ def main():
     state = nj.init(step)({}, seed=0)
     trainable = {k: v for k, v in state.items()
                  if k.split("/")[0] in ("dyn", "enc", "dec", "rew", "con", "pol", "val")}
-    for k in list(state):  # start the slow critic as a copy, like the port
+    for k in list(state):  # start the slow critic as a copy, like ours
         if k.startswith("slowval/") and k.replace("slowval/", "val/", 1) in state:
             state[k] = state[k.replace("slowval/", "val/", 1)]
-    mapping = (torchrl_names if TORCHRL else names)(trainable)
-    own = dict(ours._named_params)
+    mapping = names(trainable)
+    own = {k: p for k, p in model.named_parameters() if p.requires_grad}
     assert {p for p, _ in mapping.values()} == set(own), set(own) ^ {p for p, _ in mapping.values()}
     with torch.no_grad():
         for k, (p, f) in mapping.items():
             own[p].copy_(torch.tensor(np.ascontiguousarray(f(np.asarray(state[k])))))
-        if TORCHRL:
-            ours.sync_slow_value()
-        else:
-            for a, b in zip(ours.value.parameters(), ours._slow_value.parameters()):
-                b.copy_(a)
-            ours.clone_and_freeze()
+        for a, b in zip(model.critic.parameters(), slow_critic(model)):
+            b.copy_(a)
 
     td = TensorDict({
         "image": torch.tensor(data["image"]).permute(0, 1, 4, 2, 3).float() / 255,
@@ -325,25 +231,30 @@ def main():
     }, batch_size=(B, T))
     initial = (torch.tensor(data["stoch"]), torch.tensor(data["deter"]))
     captured = {}
-    ours._post_grad_hook = lambda: captured.update(
-        {k: p.grad.numpy().copy() for k, p in ours._named_params.items()})
+    optimizer_step = model.optimizer.step
+
+    def spy_step():
+        captured.update({k: p.grad.numpy().copy() for k, p in own.items()})
+        optimizer_step()
+
+    model.optimizer.step = spy_step
     pure = jax.jit(nj.pure(step))
     worst = 0.0
     for i in range(STEPS):
         state, (grads, mets) = pure(state, seed=0)
-        _, own_mets = ours.update(td, initial)
+        _, own_mets = model.update(td, initial)
         print(f"\n== update {i + 1}")
         for k in ("dyn", "rep", "image", "rew", "con", "policy", "value", "repval"):
             a, b = float(mets[f"loss/{k}"]), float(own_mets[f"loss/{k}"])
             worst = max(worst, abs(a - b) / max(abs(a), 1e-3))
-            print(f"loss/{k:7} official {a:12.6f}  port {b:12.6f}  rel {abs(a - b) / max(abs(a), 1e-3):.1e}")
+            print(f"loss/{k:7} official {a:12.6f}  ours {b:12.6f}  rel {abs(a - b) / max(abs(a), 1e-3):.1e}")
         for group in ("dyn", "enc", "dec", "rew", "con", "pol", "val"):
             ks = [k for k in mapping if k.startswith(group + "/")]
             cat = lambda xs: np.concatenate([np.asarray(x).reshape(-1) for x in xs])
             a = cat([mapping[k][1](np.asarray(grads[k])) for k in ks])
             b = cat([captured[mapping[k][0]] for k in ks])
             pa = cat([mapping[k][1](np.asarray(state[k])) for k in ks])
-            pb = cat([ours._named_params[mapping[k][0]].detach().numpy() for k in ks])
+            pb = cat([own[mapping[k][0]].detach().numpy() for k in ks])
             err = np.linalg.norm(a - b) / np.linalg.norm(a)
             worst = max(worst, err)
             print(f"grad/{group:4} |official| {np.linalg.norm(a):10.4g}  rel err {err:.1e}   "
