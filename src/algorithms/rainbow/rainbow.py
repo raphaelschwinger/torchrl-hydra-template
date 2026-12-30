@@ -186,7 +186,8 @@ class RainbowAlgorithm(DQNAlgorithm):
     def setup(self, make_env: Callable[[], EnvBase]) -> None:
         proof_env = make_env()
         obs_shape = tuple(proof_env.observation_spec[self.obs_key].shape)
-        action_spec = proof_env.action_spec
+        # Without the ParallelEnv batch dimension: QValueActor checks per-sample shapes.
+        action_spec = proof_env.action_spec_unbatched
         num_actions = int(action_spec.space.n)
         proof_env.close()
 
@@ -197,7 +198,12 @@ class RainbowAlgorithm(DQNAlgorithm):
         #    (Bellemare et al. 2017) reshapes the output to
         #    [*, num_atoms, num_actions] so raw Q-values become per-atom logits.
         layer_class = NoisyLinear if self.noisy else nn.Linear
-        layer_kwargs = {"std_init": self.noisy_std} if self.noisy else None
+        #    `use_exploration_type=False`: noise follows train()/eval(). By default
+        #    torchrl only adds it under ExplorationType.RANDOM, i.e. while
+        #    collecting, and the loss would train the mean weights without noise.
+        layer_kwargs = (
+            {"std_init": self.noisy_std, "use_exploration_type": False} if self.noisy else None
+        )
         out_features = (self.num_atoms, num_actions) if self.distributional else num_actions
         out_features_value = (self.num_atoms, 1) if self.distributional else 1
         cnn_kwargs = dict(_ENCODER_CNN_KWARGS[self.encoder_type])

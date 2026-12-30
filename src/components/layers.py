@@ -12,6 +12,23 @@ import torch.nn.functional as F
 from tensordict import from_modules
 
 
+def skeleton(module: nn.Module, params) -> nn.Module:
+    """Copy ``module`` with data-free meta tensors in place of its parameters.
+
+    The copy only gives ``params.to_module(...)`` something to write into. Its
+    placeholders are plain attributes, not ``nn.Parameter``: otherwise they would be
+    counted, saved in checkpoints, and break ``.to(device)``.
+    """
+    with params.data.to("meta").to_module(module):
+        copy = deepcopy(module)
+    for submodule in copy.modules():
+        for name, param in list(submodule._parameters.items()):
+            if param is not None and param.is_meta:
+                delattr(submodule, name)
+                setattr(submodule, name, param.data)
+    return copy
+
+
 class Ensemble(nn.Module):
     """Vectorized ensemble of identically-shaped modules (single vmapped forward)."""
 
@@ -19,8 +36,7 @@ class Ensemble(nn.Module):
         super().__init__()
         # combine_state_for_ensemble causes graph breaks under torch.compile
         self.params = from_modules(*modules_list, as_module=True)
-        with self.params[0].data.to("meta").to_module(modules_list[0]):
-            self.module = deepcopy(modules_list[0])
+        self.module = skeleton(modules_list[0], self.params[0])
         self._repr = str(modules_list[0])
         self._n = len(modules_list)
 

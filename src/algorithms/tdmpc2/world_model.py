@@ -72,10 +72,10 @@ class WorldModel(nn.Module):
         self._detach_Qs_params = TensorDictParams(self._Qs.params.data, no_convert=True)
         self._target_Qs_params = TensorDictParams(self._Qs.params.data.clone(), no_convert=True)
 
-        # Create modules on meta device so parameters are not duplicated ...
-        with self._detach_Qs_params.data.to("meta").to_module(self._Qs.module):
-            self._detach_Qs = deepcopy(self._Qs)
-            self._target_Qs = deepcopy(self._Qs)
+        # `_Qs.module` holds no parameters (see `layers.skeleton`), so copying it does not
+        # duplicate any ...
+        self._detach_Qs = deepcopy(self._Qs)
+        self._target_Qs = deepcopy(self._Qs)
 
         # ... then alias the params in (avoids duplicated tensors in the state dict).
         delattr(self._detach_Qs, "params")
