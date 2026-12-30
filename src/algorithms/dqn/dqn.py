@@ -104,7 +104,8 @@ class DQNAlgorithm(BaseAlgorithm):
         # Read env specs from a short-lived proof environment.
         proof_env = make_env()
         obs_shape = tuple(proof_env.observation_spec[self.obs_key].shape)
-        action_spec = proof_env.action_spec
+        # Without the ParallelEnv batch dimension: QValueActor checks per-sample shapes.
+        action_spec = proof_env.action_spec_unbatched
         num_actions = int(action_spec.space.n)
 
         # 1. Q-network -> QValueActor (action_value head + greedy argmax).

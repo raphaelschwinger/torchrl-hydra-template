@@ -1,29 +1,29 @@
-# DreamerV3 on the three test Atari-100k games, 5 seeds each, in the fastest
-# configuration its optimisation ablation ended on.
+# DreamerV3 on the three test Atari-100k games, 5 seeds each, in the fast
+# default setting.
 #
 #   ./scripts/run_sweep.sh --gpus 2,3 \
 #     --sweep scripts/sweeps/bbf_atari100k.yaml \
 #     --sweep scripts/sweeps/dreamer_atari100k.yaml
 #
+# exp_name: runs of the hand-written DreamerV3 before 2026-12-30 used `dreamer_test`.
 
 common:
   tag: test-atari100k
   seeds: [1, 2, 3, 4, 5]
   total_frames: 100_000
   overrides:
-    - exp_name=dreamer_test
+    - exp_name=dreamer_trl_test
     - trainer.num_envs=1
     - trainer.log_every_n_steps=1000
     - checkpoint.enabled=false
     - algorithm.world_model_video_log_every=0
     - algorithm.agent_video_log_every=0
-    # The combined setting, now also the algorithm default; restated so the
+    # The fast setting, which is the algorithm default; restated so the
     # launched command is self-describing and survives a default change.
-    - algorithm.dreamer_config.compile=max-autotune
+    - algorithm.dreamer_config.compile=true
     - algorithm.dreamer_config.perf.amp=bf16
     - algorithm.dreamer_config.perf.cudnn_benchmark=true
     - algorithm.dreamer_config.perf.tf32=true
-    - algorithm.dreamer_config.perf.channels_last=true
     - algorithm.buffer_config.pin_memory=true
   smoke_overrides:
     - evaluation.every_n_steps=0

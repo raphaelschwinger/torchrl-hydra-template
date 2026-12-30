@@ -8,5 +8,3 @@ model:
   discrete: 64
   depth: 64
   units: 1024
-  act: 'SiLU'
-  norm: True

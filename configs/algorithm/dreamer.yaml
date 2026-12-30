@@ -8,9 +8,8 @@ _recursive_: false   # dreamer_config has _target_ but is passed as DictConfig, 
 # `evaluation.summary_max_step` (see configs/evaluation/).
 train_ratio: 128 # Divides Batch_Size * Batch_Length to determine the number of updates per data collection phase (how many frames till next update)
 # Video diagnostics, in environment frames; 0 disables. Both are a no-op on
-# stacks without an image observation: the world-model video needs a decoder CNN
-# head (DMC Proprio decodes vectors, so it is skipped), and the agent video needs
-# an `image` key to record.
+# stacks without an image observation, and the world-model video needs a decoder
+# (loss_scales.recon > 0).
 world_model_video_log_every: 50_000  # truth / reconstruction / open-loop tile
 agent_video_log_every: 50_000  # log agent gameplay video every N environment frames
 agent_video_max_steps: 400      # cap video length (~20s at 20fps, continues across episode resets)
@@ -26,41 +25,28 @@ buffer_config:
   device: ${trainer.accelerator}
 
 
-# Inner Engine Parameters (Dreamer)
+# Learner and policy (src/algorithms/dreamer/model/). A variant inherits this file,
+# names its class in `_target_` and adds its own block and `loss_scales` entries.
 dreamer_config:
   _target_: src.algorithms.dreamer.model.DreamerV3
+  device: ${trainer.accelerator}
+
   act_entropy: 3e-4
   kl_free: 1.0
   imag_horizon: 15
   horizon: 333
   lamb: 0.95
-  # false = eager; true = torch.compile mode "default" (no CUDA graphs); or a
-  # mode string: reduce-overhead (CUDA graphs, r2dreamer), max-autotune
-  # (autotuned kernels + CUDA graphs, long first compile), ...
-  compile: max-autotune
-  log_grads: False
-  device: ${trainer.accelerator}
 
-  # Speed-optimisation toggles. Defaults (with compile above and
-  # buffer_config.pin_memory) are the optimisation ablation's combined setting
-  # (scripts/sweeps/dreamer_optimisations_ablation.yaml, `combined`), as for
-  # BBF's runtime knobs. Set compile=false, amp="off" and every flag false to
-  # get the unoptimised port. The Dreamer README lists the combination that
-  # roughly matches NM512/r2dreamer.
+  # true = TorchRL's fast path on CUDA: the whole learner step is compiled
+  # and captured in a CUDA graph. A string is passed on as the torch.compile mode.
+  # false = eager. Always eager on CPU.
+  compile: true
   perf:
-    static_pad: false      # native padding=k//2 conv instead of r2dreamer's runtime F.pad
-    dedup_value: false     # reuse trainable value forward for targets instead of r2dreamer's separate frozen forward
-    cudnn_benchmark: true  # torch.backends.cudnn.benchmark (r2dreamer leaves it commented out)
-    tf32: true             # float32_matmul_precision="high" for f32 ops outside autocast (r2dreamer sets it in train.py)
-    amp: bf16              # mixed precision: bf16 = bf16 autocast, no grad scaling (official DreamerV3)
-                           #                  fp16 = fp16 autocast + GradScaler (r2dreamer default)
-                           #                  "off" = full f32, no autocast
-                           # Quote "off": bare off is a YAML boolean. On the CLI, perf.amp=off is fine.
-    foreach_laprop: false  # batched torch._foreach_* optimiser step instead of r2dreamer's original per-parameter loop
-    channels_last: true    # NHWC conv weights + encoder input. r2dreamer's input permute ran every conv
-                           # activation NHWC; off leaves this port's first encoder conv NCHW
-                           # (NCHW TorchRL input). Same knob as BBF's algorithm.channels_last.
+    amp: bf16              # bf16 autocast, or "off" for f32. Quote "off": YAML reads a bare off as false.
+    cudnn_benchmark: true  # torch.backends.cudnn.benchmark
+    tf32: true             # float32_matmul_precision="high" for f32 ops outside autocast
 
+  # TorchRL's DreamerV3Optimizer: AGC, RMS scaling, momentum, linear warm-up.
   lr: 4e-5
   agc: 0.3
   pmin: 1e-3
@@ -68,155 +54,82 @@ dreamer_config:
   beta1: 0.9
   beta2: 0.999
   warmup: 1000
-  slow_target_update: 1
+  # Learning rates of single submodules, e.g. {encoder: 1e-4}; `lr` for the rest.
+  module_lrs: {}
   slow_target_fraction: 0.02
 
-  # Loss scales — set to 0 to fully disable a loss and its associated module.
-  # recon > 0  → decoder is built (DreamerV3 reconstruction)
-  # barlow > 0 or infonce > 0 → projector is built (R2Dreamer contrastive)
-  # swav > 0 or temp > 0      → prototypes are built (DreamerPro)
+  # recon: 0 builds no decoder. A variant weights each of its own losses here by name.
   loss_scales:
-    recon: 1.0     # image reconstruction (DreamerV3)
+    recon: 1.0
     rew: 1.0
     con: 1.0
     dyn: 1.0
     rep: 0.1
-    policy: 1.0
-    value: 1.0
+    policy: 1.0    # fixed at 1 by TorchRL
+    value: 1.0     # fixed at 1 by TorchRL
     repval: 0.3
-    barlow: 0.0    # Barlow Twins (R2Dreamer)
-    infonce: 0.0   # InfoNCE contrastive (R2Dreamer)
-    swav: 0.0      # SwAV prototype obs loss (DreamerPro)
-    temp: 0.0      # temporal prototype feat loss (DreamerPro)
-    norm: 0.0      # projection norm regularisation (DreamerPro)
-    
+
   rssm:
     stoch: 32
+    discrete: ${model.discrete}
     deter: ${model.deter}
     hidden: ${model.hidden}
-    discrete: ${model.discrete}
     img_layers: 2
     obs_layers: 1
     dyn_layers: 1
     blocks: 8
-    act: ${model.act}
-    norm: ${model.norm}
     unimix_ratio: 0.01
-    initial: 'learned'
-    device: ${trainer.accelerator}
-    
+
+  # Encoder and decoder for image observations.
+  # torchrl:  TorchRL's networks (strided convolutions).
+  # official: those of the official Atari config (max-pooling, nearest-neighbour upsampling).
+  image_networks: torchrl
+
+  # Regexes that select the observation: exactly one image (C, H, W) or one vector.
   encoder:
-    mlp_keys: '$^'   # no vector observations
     cnn_keys: 'image'
+    mlp_keys: '$^'   # matches nothing
     mlp:
-      shape: null
       layers: 3
       units: ${model.units}
-      act: ${model.act}
-      norm: ${model.norm}
-      device: ${trainer.accelerator}
-      outscale: null
-      symlog_inputs: True
-      name: 'mlp_encoder'
     cnn:
-      act: ${model.act}
-      norm: ${model.norm}
       kernel_size: 5
-      minres: 4
       depth: ${model.depth}
       mults: [2, 3, 4, 4]
-      
+
   decoder:
-    mlp_keys: '$^'   # no vector observations
-    cnn_keys: 'image'
-    mlp_dist:
-      name: 'symlog_mse'
-    cnn_dist:
-      name: 'mse'
+    detach: false    # true: train the decoder only, as a probe of the latents
     mlp:
-      shape: null
       layers: 3
       units: ${model.units}
-      act: ${model.act}
-      norm: ${model.norm}
-      dist:
-        name: 'identity'
-      device: ${trainer.accelerator}
-      outscale: 1.0
-      symlog_inputs: False
-      name: 'mlp_decoder'
     cnn:
-      depth: ${model.depth}
-      units: ${model.units}
-      bspace: 8
-      mults: [2, 3, 4, 4]
-      act: ${model.act}
-      norm: ${model.norm}
       kernel_size: 5
-      minres: 4
-      outscale: 1.0
-      
+      depth: ${model.depth}
+      mults: [2, 3, 4, 4]
+      units: ${model.units}   # official networks only
+      bspace: 8
+
   reward:
-    shape: [255,]
+    bins: 255
     layers: 1
     units: ${model.units}
-    act: ${model.act}
-    norm: ${model.norm}
-    dist:
-      name: 'symexp_twohot'
-      bin_num: 255
     outscale: 0.0
-    device: ${trainer.accelerator}
-    symlog_inputs: False
-    name: 'reward'
-    
+
   cont:
-    shape: [1,]
     layers: 1
     units: ${model.units}
-    act: ${model.act}
-    norm: ${model.norm}
-    dist:
-      name: 'binary'
     outscale: 1.0
-    device: ${trainer.accelerator}
-    symlog_inputs: False
-    name: 'cont'
-    
+
   actor:
-    shape: null
     layers: 3
     units: ${model.units}
-    act: ${model.act}
-    norm: ${model.norm}
-    device: ${trainer.accelerator}
-    dist:
-      cont:
-        name: 'bounded_normal'
-        min_std: 0.1
-        max_std: 1.0
-      # No unimix on the actor: official DreamerV3 lists `policy.unimix: 0.01` but
-      # its categorical head (embodied/jax/heads.py) never applies it.
-      disc:
-        name: 'onehot'
-        unimix_ratio: 0.0
-      multi_disc:
-        name: 'multi_onehot'
-        unimix_ratio: 0.0
+    unimix_ratio: 0.01   # discrete actions; TorchRL and the paper. The official code applies none.
+    min_std: 0.1         # continuous actions, as max_std and outscale
+    max_std: 1.0
     outscale: 0.01
-    symlog_inputs: False
-    name: 'actor'
-    
+
   critic:
-    shape: [255,]
+    bins: 255
     layers: 3
     units: ${model.units}
-    act: ${model.act}
-    norm: ${model.norm}
-    device: ${trainer.accelerator}
-    dist:
-      name: 'symexp_twohot'
-      bin_num: 255
     outscale: 0.0
-    symlog_inputs: False
-    name: 'value'

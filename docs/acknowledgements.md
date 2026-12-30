@@ -28,8 +28,10 @@ implementation by Nicklas Hansen at
 state-dict compatible with the official checkpoints from
 [tdmpc2.com/models](https://www.tdmpc2.com/models).
 Shared building blocks live in `src/components/` with per-file attribution headers:
-`math.py`, `layers.py` and `scale.py` are adapted from nicklashansen/tdmpc2 (MIT),
-`distributions.py` from [NM512/r2dreamer](https://github.com/NM512/r2dreamer), and
-`optim/laprop.py` from
-[Z-T-WANG/LaProp-Optimizer](https://github.com/Z-T-WANG/LaProp-Optimizer) (MIT);
-`ema.py` and `optim/agc.py` are template-native.
+`math.py`, `layers.py` and `scale.py` are adapted from nicklashansen/tdmpc2 (MIT);
+`ema.py` is template-native.
+
+DreamerV3 in `src/algorithms/dreamer/` is assembled from the DreamerV3 components of
+[TorchRL](https://github.com/pytorch/rl) (MIT) after its recipe. The official-style image
+networks and the R2-Dreamer and DreamerPro losses are adapted from
+[NM512/r2dreamer](https://github.com/NM512/r2dreamer) (MIT).

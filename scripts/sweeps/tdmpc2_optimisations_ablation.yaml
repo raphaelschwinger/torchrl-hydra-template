@@ -3,8 +3,7 @@
 # BASELINE IS EVERYTHING OFF; each row switches one knob on and spells out every
 # runtime flag. Rows of BBF/Dreamer that do not apply to TD-MPC2: channels-last
 # and cuDNN benchmark (no convolutions: state observations, MLP world model),
-# uniform replay (TD-MPC2 already samples uniformly, no PER), and Dreamer's
-# static_pad / dedup_value / foreach_laprop (Dreamer-specific). Added for the
+# uniform replay (TD-MPC2 already samples uniformly, no PER). Added for the
 # actor-bound case: fewer MPPI iterations. 5 seeds per row.
 #
 # MEASURED SWEEP: wall-clock, run serially on one idle GPU:

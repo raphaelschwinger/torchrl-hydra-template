@@ -3,8 +3,7 @@
 # BASELINE IS EVERYTHING OFF (the published code path); each row switches one
 # knob on and spells out every runtime flag. Rows of BBF/Dreamer that do not
 # apply to BRO: channels-last and cuDNN benchmark (no convolutions), uniform
-# replay (BRO already samples uniformly), Dreamer's static_pad / dedup_value /
-# foreach_laprop. BRO-specific: one CUDA graph per agent step (all 10 updates,
+# replay (BRO already samples uniformly). BRO-specific: one CUDA graph per agent step (all 10 updates,
 # the official code's fori_loop). 5 seeds per row.
 #
 # MEASURED SWEEP: wall-clock, run serially on one idle GPU:

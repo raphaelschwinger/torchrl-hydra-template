@@ -382,6 +382,10 @@ class BBFAlgorithm(BaseAlgorithm):
                 traj_key="traj",
                 strict_length=True,
             )
+            # Keep the priority trees on the CPU, also with the storage on the GPU: CUDA
+            # trees need a TorchRL build that is not on PyPI, and this sampler has no
+            # argument for it (PrioritizedSampler's is `device`).
+            sampler._device = torch.device("cpu")
         else:
             sampler = SliceSampler(
                 slice_len=slice_len, traj_key="traj", strict_length=True

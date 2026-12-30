@@ -7,6 +7,7 @@ categorical projection).
 """
 from __future__ import annotations
 
+import pytest
 import torch
 from tensordict import TensorDict
 
@@ -172,3 +173,15 @@ def test_uniform_buffer_has_no_priority_weight():
     sl = algo.window + 1
     sample = buf.sample(algo.batch_size * sl).reshape(algo.batch_size, sl)
     assert "priority_weight" not in sample.keys()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_prioritized_buffer_works_with_storage_on_the_gpu():
+    """TorchRL's PyPI wheel has no CUDA priority trees: they have to stay on the CPU."""
+    algo = _make_algo(prioritized=True)
+    algo.device = torch.device("cuda")
+    algo.storage_device = "cuda"
+    buf = algo._make_replay_buffer(algo.window)
+    _fill(buf, 40)
+    buf.update_priority(torch.tensor([5]), torch.tensor([100.0]))
+    assert buf.sample(algo.batch_size * (algo.window + 1))["pixels"].is_cuda

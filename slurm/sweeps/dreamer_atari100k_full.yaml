@@ -1,8 +1,10 @@
 # DreamerV3 on the full 26-game Atari-100k suite, 2 seeds each, in the same
-# fast ("combined") setting as scripts/sweeps/dreamer_atari100k.yaml, without
+# fast default setting as scripts/sweeps/dreamer_atari100k.yaml, without
 # the periodic evaluation curve. One Slurm job per (game, seed):
 #
 #   slurm/submit.sh --sweep slurm/sweeps/dreamer_atari100k_full.yaml
+#
+# exp_name: runs of the hand-written DreamerV3 before 2026-12-30 used `dreamer_full`.
 
 common:
   tag: full-atari100k
@@ -12,19 +14,18 @@ common:
     # No periodic eval curve: only the final 100-episode evaluation (the
     # headline number) runs, which saves ~10 x 10 eval episodes per run.
     - evaluation.every_n_steps=0
-    - exp_name=dreamer_full
+    - exp_name=dreamer_trl_full
     - trainer.num_envs=1
     - trainer.log_every_n_steps=1000
     - checkpoint.enabled=false
     - algorithm.world_model_video_log_every=0
     - algorithm.agent_video_log_every=0
-    # The combined setting, now also the algorithm default; restated so the
+    # The fast setting, which is the algorithm default; restated so the
     # launched command is self-describing and survives a default change.
-    - algorithm.dreamer_config.compile=max-autotune
+    - algorithm.dreamer_config.compile=true
     - algorithm.dreamer_config.perf.amp=bf16
     - algorithm.dreamer_config.perf.cudnn_benchmark=true
     - algorithm.dreamer_config.perf.tf32=true
-    - algorithm.dreamer_config.perf.channels_last=true
     - algorithm.buffer_config.pin_memory=true
   smoke_overrides:
     - evaluation.every_n_steps=0

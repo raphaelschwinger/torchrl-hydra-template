@@ -1,4 +1,5 @@
-"""Regression tests for two mid-run crashes of the Rainbow/DER Atari-100k sweeps.
+"""Regression tests for bugs in the Rainbow/DER Atari-100k runs: two mid-run crashes,
+and noisy layers that newer torchrl versions mute outside of data collection.
 
 1. Tied Q-values made torchrl's Q-value actors emit a two-hot action, which
    crashed ``DistributionalDQNLoss`` once sampled from the replay buffer.
@@ -12,14 +13,17 @@ import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from hydra.utils import instantiate
 from tensordict import TensorDict
 from torchrl.data import OneHot
 from torchrl.envs import GymWrapper, TransformedEnv
 from torchrl.envs import NoopResetEnv as TorchRLNoopResetEnv
-from torchrl.modules import DistributionalQValueActor, QValueActor
+from torchrl.modules import DistributionalQValueActor, QValueActor, reset_noise
 
 from src.algorithms.rainbow.rainbow import strict_one_hot_
 from src.environments.atari_wrappers import NoopResetEnv
+from src.utils.instantiate import build_environment
+from tests.conftest import load_experiment_cfg
 
 ATOMS, ACTIONS = 5, 4
 
@@ -105,3 +109,21 @@ def test_noop_reset_matches_torchrl_when_it_does_not_raise():
         results.append([env.reset()["observation"].item() for _ in range(20)])
     assert results[0] == results[1]
     assert len(set(results[0])) > 1  # the random no-op count actually varies
+
+
+def test_noisy_layers_follow_train_and_eval_mode():
+    """The loss runs outside of torchrl's exploration context and must see the noise."""
+    pytest.importorskip("ale_py")
+    cfg = load_experiment_cfg("rainbow/atari100k", ["algorithm.replay_capacity=100"])
+    algo = instantiate(cfg.algorithm, device=torch.device("cpu"))
+    algo.setup(build_environment(cfg.environment).make_env)
+    obs = TensorDict({algo.obs_key: torch.rand(1, 4, 84, 84)}, [1])
+
+    def q_values():
+        algo.q_actor.apply(reset_noise)
+        return algo.q_actor(obs.clone())["action_value"]
+
+    algo.q_actor.train()
+    assert not torch.equal(q_values(), q_values())
+    algo.q_actor.eval()
+    assert torch.equal(q_values(), q_values())

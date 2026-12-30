@@ -91,19 +91,17 @@ whose annealed discount and horizon would otherwise force a recompile on every
 gradient step. `compile` takes `false`, `true` (torch.compile's `default` mode)
 or a mode string (`max-autotune`, ...), the same spelling as Dreamer's
 `dreamer_config.compile`.
-DreamerV3's speed knobs default to its optimisation ablation's combined
-setting, like BBF's: `dreamer_config.compile: max-autotune` (`false` = eager;
-`true` means torch.compile's `default` mode, any string is passed through as the
-mode), `buffer_config.pin_memory: true`, and `perf.amp: bf16`,
-`perf.cudnn_benchmark`, `perf.tf32`, `perf.channels_last` on (`static_pad`,
-`dedup_value`, `foreach_laprop` off). Smoke tests and CPU runs override
-`compile=false`. The Dreamer README lists the
-combination that roughly matches NM512/r2dreamer (`compile: reduce-overhead`,
-`perf.tf32`, `perf.amp: fp16`, `pin_memory`, `perf.channels_last`).
-`perf.channels_last` mirrors BBF's knob: NHWC conv weights (converted once in
-`DreamerV3.__init__`, before `clone_and_freeze` aliases parameter storage) plus
-an NHWC encoder input. Keep `PerfFlags` in `perf_flags.py` in sync
-with `configs/algorithm/dreamer.yaml`.
+There is one DreamerV3 (`src/algorithms/dreamer/model/dreamerv3.py`), assembled from
+TorchRL's own DreamerV3 classes. Keep it a thin wiring layer: fix the algorithm in
+TorchRL, not there. R2-Dreamer, DreamerPro and any further variant subclass it and
+override its hooks, never `_build_learner` or the update; see "Adding a variant" in the
+Dreamer README. After a change to it, run `scripts/lena_dreamer/official_parity.py`,
+which compares it with the official JAX code, and `scripts/lena_dreamer/compiled_sampling.py`,
+which checks on a GPU that the compiled step samples imagined actions from the policy.
+Its speed knobs are on by default: `dreamer_config.compile: true` (the learner step
+compiled and captured in a CUDA graph; `false` = eager, a string =
+that torch.compile mode), `buffer_config.pin_memory`, `perf.amp: bf16`,
+`perf.cudnn_benchmark` and `perf.tf32`. Smoke tests and CPU runs override `compile=false`.
 
 ## Design principles
 
@@ -590,6 +588,7 @@ python src/train.py experiment=rainbow/atari100k   # DER on Atari-100k Jamesbond
 python src/train.py experiment=rainbow/atari100k_standard  # standard Rainbow, same budget
 python src/train.py experiment=dreamer/atari100k   # DreamerV3 on Atari-100k Jamesbond (GPU)
 python src/train.py experiment=dreamer/dmc         # DreamerV3 on DMC cheetah-run, proprio (GPU)
+python src/train.py experiment=dreamer/atari100k algorithm=r2dreamer  # a variant (also: dreamerpro)
 python src/train.py experiment=bbf/atari100k       # BBF on Atari-100k Jamesbond (RR2, GPU)
 python src/train.py experiment=bbf/atari100k_rr8   # BBF flagship RR8 (~4x compute)
 

@@ -172,6 +172,8 @@ Optimality Gap of the normalised final score, each with a 95% stratified-bootstr
 CI (50,000 resamples), next to the performance profile (fraction of runs above a
 normalised score τ). Score is each run's final evaluation (`eval/final_return_mean`).
 Per-task numbers and the exact intervals are in the tables linked under each figure.
+All DreamerV3 results are from the hand-written version that the TorchRL-based one
+replaced on 2026-12-30; the new one has no scores yet.
 
 **DeepMind Control Suite**: 6 tasks × 3 seeds, score / 1000. TD-MPC2 and
 DreamerV3 ran 500k agent steps (action repeat 2), DDPG and PPO 1M agent steps.

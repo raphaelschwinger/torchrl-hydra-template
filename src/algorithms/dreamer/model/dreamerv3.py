@@ -1,564 +1,684 @@
-import contextlib
-import copy
-from collections import OrderedDict
+"""DreamerV3, assembled from TorchRL's own DreamerV3 components.
+
+Follows TorchRL's recipe (``sota-implementations/dreamer_v3``, v0.15.0, MIT): RSSM,
+heads, losses, optimiser, slow critic and the update step are the public TorchRL
+classes. This file wires them together, adapts them to the interface that
+``DreamerAlgorithm`` expects, and is the base class of every variant.
+
+A variant is a subclass that overrides the hooks below (``r2dreamer.py`` is the
+shortest example, ``dreamerpro.py`` uses all of them). The README's "Adding a
+variant" section walks through one.
+
+==========================  ==================================================
+``build_encoder``           another encoder; its output size sizes the RSSM
+``build_decoder``           another decoder
+``build_rssm``              another prior and posterior
+``build_extra``             the variant's own modules, as plain attributes
+``representation_losses``   its losses, weighted by ``loss_scales.<name>``
+``before_update``           EMA targets, schedules: anything outside the graph
+``param_groups``            learning rates; ``module_lrs`` in the config covers most cases
+==========================  ==================================================
+"""
+
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
 
 import torch
+import torch.nn.functional as F
 from tensordict import TensorDict
+from tensordict.nn import (
+    InteractionType,
+    ProbabilisticTensorDictModule,
+    ProbabilisticTensorDictSequential,
+    TensorDictModule,
+    TensorDictSequential,
+)
 from torch import nn
-from torch.amp import GradScaler, autocast
-from torch.optim.lr_scheduler import LambdaLR
+from torchrl.data import Composite, Unbounded
+from torchrl.envs import ExplorationType, set_exploration_type
+from torchrl.envs.model_based.dreamer import DreamerEnv
+from torchrl.modules import (
+    DreamerV3DiscreteActor,
+    DreamerV3ImageDecoder,
+    DreamerV3ImageEncoder,
+    DreamerV3MLP,
+    OneHotCategorical,
+    RSSMPosteriorV3,
+    RSSMPriorV3,
+    RSSMRolloutV3,
+    RSSMStateEstimatorV3,
+    SymExpTwoHot,
+    WorldModelWrapper,
+)
+from torchrl.modules.distributions.continuous import IndependentNormal
+from torchrl.objectives import (
+    DreamerV3ActorLoss,
+    DreamerV3Loss,
+    DreamerV3ModelLoss,
+    DreamerV3ValueLoss,
+    SoftUpdate,
+    ValueEstimators,
+    symexp,
+    symlog,
+)
+from torchrl.trainers.algorithms import DreamerV3OptimizationStepper, DreamerV3Optimizer
 
-import src.algorithms.dreamer.networks as networks
-import src.algorithms.dreamer.perf_flags as perf_flags
-import src.algorithms.dreamer.rssm as rssm
-import src.algorithms.dreamer.tools as tools
-from src.components.ema import polyak_update
-from src.components.optim import LaProp, clip_grad_agc_
-from src.algorithms.dreamer.tools import to_f32
+from src.algorithms.dreamer.networks import ConvDecoder, ConvEncoder
+
+#: ``loss_scales`` entries of DreamerV3 itself; every other one belongs to a variant.
+BASE_LOSSES = ("recon", "rew", "con", "dyn", "rep", "policy", "value", "repval")
+
+
+def _float(x: torch.Tensor) -> torch.Tensor:
+    return x.float()
+
+
+def _detach(*xs: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    return tuple(x.detach() for x in xs)
+
+
+def _cast_float(key) -> TensorDictModule:
+    """Heads leave autocast in f32, as in the recipe."""
+    return TensorDictModule(_float, in_keys=[key], out_keys=[key])
+
+
+class _VectorEncoder(nn.Module):
+    def __init__(self, size, cfg):
+        super().__init__()
+        self.net = DreamerV3MLP(size, None, depth=int(cfg.layers), num_cells=int(cfg.units))
+
+    def forward(self, obs):
+        return self.net(symlog(obs))
+
+
+class _VectorDecoder(nn.Module):
+    """Predicts in symlog space, where the loss compares, and maps back."""
+
+    def __init__(self, feat_dim, size, cfg):
+        super().__init__()
+        self.net = DreamerV3MLP(feat_dim, size, depth=int(cfg.layers), num_cells=int(cfg.units))
+
+    def forward(self, state, belief):
+        return symexp(self.net(state, belief).float())
+
+
+class _OneHotAction(OneHotCategorical):
+    """TorchRL's action distribution with a `sample` that torch.compile can trace.
+
+    The original splits the compiled step at every imagined action, and DreamerPro's
+    backward pass then fails.
+    """
+
+    def sample(self, sample_shape=None):
+        probs = self.probs.float()
+        shape = (*(sample_shape or ()), *probs.shape[:-1], 1)
+        index = (torch.rand(shape, device=probs.device) > probs.cumsum(-1)).sum(-1)
+        return F.one_hot(index.clamp_max(probs.shape[-1] - 1), probs.shape[-1])
+
+
+class _GaussianActor(nn.Module):
+    """The recipe's ``_DreamerV3Actor``; TorchRL only ships the discrete actor."""
+
+    def __init__(self, in_features, action_dim, layers, units, min_std, max_std, outscale):
+        super().__init__()
+        self.net = DreamerV3MLP(in_features, None, depth=layers, num_cells=units)
+        # Two layers, not one split in half: AGC clips each parameter by its own norm.
+        self.mean, self.std = (
+            DreamerV3MLP(units, action_dim, depth=0, outscale=outscale) for _ in range(2)
+        )
+        self.min_std, self.max_std = min_std, max_std
+
+    def forward(self, state, belief):
+        hidden = self.net(belief, state)
+        mean, std = self.mean(hidden), self.std(hidden)
+        std = (self.max_std - self.min_std) * torch.sigmoid(std + 2) + self.min_std
+        return mean.tanh().float(), std.float()
+
+
+class _ModelLoss(DreamerV3ModelLoss):
+    """TorchRL's world-model loss plus the ``representation_losses`` of a variant.
+
+    TorchRL's stepper sums every ``loss_*`` entry, so adding entries is enough.
+    """
+
+    def __init__(self, world_model, variant_losses, scales, **kwargs):
+        super().__init__(world_model, **kwargs)
+        self.variant_losses, self.scales = variant_losses, scales
+
+    def forward(self, sample):
+        out, post = super().forward(sample)
+        losses, metrics = self.variant_losses(post)
+        active = {k for k, v in self.scales.items() if v and k not in BASE_LOSSES}
+        if set(losses) != active:
+            raise ValueError(
+                f"Losses {sorted(losses)} do not match the non-zero variant "
+                f"loss_scales {sorted(active)}."
+            )
+        for name, loss in losses.items():
+            out.set(f"loss_variant_{name}", self.scales[name] * loss)
+            out.set(f"variant/loss/{name}", loss.detach())
+        for name, value in metrics.items():
+            out.set(f"variant/{name}", value.detach())
+        return out, post
+
+
+def _select_key(pattern: str, shapes: dict, ndim: int) -> str | None:
+    keys = [k for k, s in shapes.items() if len(s) == ndim and re.match(pattern, k)]
+    if len(keys) > 1:
+        raise NotImplementedError(f"One observation key per modality, got {keys}.")
+    return keys[0] if keys else None
 
 
 class DreamerV3(nn.Module):
-    """DreamerV3 world model + actor-critic.
+    """TorchRL's DreamerV3 learner and policy behind the ``DreamerAlgorithm`` interface.
 
-    Subclasses extend via four hooks called from __init__:
-      _init_extra(config, shapes)           — build variant-specific modules
-      _build_module_dict() -> dict          — expose them to the shared optimiser
-      _compute_rep_losses(...) -> dict      — return variant-specific losses
-      _post_grad_hook()                     — runs between backward and optim.step()
+    Submodules, for variants and for reading checkpoints (``state``: flat one-hot
+    z_t, ``belief``: h_t):
+
+    ================  ===============================================================
+    ``encoder``       ``obs -> embedding`` of size ``embed_dim``
+    ``decoder``       ``(state, belief) -> obs``; ``None`` when ``loss_scales.recon`` is 0
+    ``prior``         ``(state, belief, action) -> (logits, next state, next belief)``
+    ``posterior``     ``(belief, embedding) -> (logits, state)``
+    ``reward_head``   ``(belief, state) -> two-hot logits``
+    ``cont_head``     ``(belief, state) -> logit``
+    ``critic``        ``(belief, state) -> two-hot logits``; ``slow_critic`` holds its EMA
+    ``actor``         TensorDict module, ``state, belief -> action``
+    ================  ===============================================================
     """
 
     def __init__(self, config, obs_space, act_space):
         super().__init__()
-        # Apply perf toggles before any submodule is constructed — static_pad
-        perf = perf_flags.configure(config.get("perf", None))
-        print(f"Perf flags: {perf}", flush=True)
+        self.scales = {k: float(v) for k, v in config.loss_scales.items()}
+        if self.scales["policy"] != 1 or self.scales["value"] != 1:
+            raise ValueError("TorchRL's DreamerV3 fixes the policy and value scales at 1.")
+        amp = {False: "off"}.get(config.perf.amp, config.perf.amp)  # YAML reads a bare off as False
+        if amp not in ("bf16", "off"):
+            raise ValueError(f"perf.amp must be bf16 or 'off', got {amp!r}.")
+
         self.device = torch.device(config.device)
-        self.act_entropy = float(config.act_entropy)
-        self.kl_free = float(config.kl_free)
-        self.imag_horizon = int(config.imag_horizon)
-        self.horizon = int(config.horizon)
-        self.lamb = float(config.lamb)
-        self.return_ema = networks.ReturnEMA(device=self.device)
-        self.act_dim = act_space.n if hasattr(act_space, "n") else sum(act_space.shape)
-        self._loss_scales = dict(config.loss_scales)
-        self._log_grads = bool(config.log_grads)
-        # Mixed-precision scheme: "bf16" | "fp16" | "off" (see perf_flags).
-        # Unlike a bf16-constructed norm layer, RMSNormF32 is dtype-agnostic —
-        # it keeps f32 weights and upcasts its input — so this is a real
-        # switch and needs no matching change anywhere else.
-        self._amp = perf_flags.flags.amp
+        self._mixed_precision = amp == "bf16" and self.device.type == "cuda"
+        self._horizon = int(config.horizon)
+        rssm = config.rssm
+        self._stoch, self._classes = int(rssm.stoch), int(rssm.discrete)
+        self.state_dim, self.belief_dim = self._stoch * self._classes, int(rssm.deter)
+        self.feat_dim = self.state_dim + self.belief_dim
 
-        if hasattr(obs_space, "spaces"):
-            shapes = {k: tuple(v.shape) for k, v in obs_space.spaces.items()}
-        else:
-            shapes = {k: tuple(v.shape) for k, v in obs_space.items()}
+        spaces = obs_space.spaces if hasattr(obs_space, "spaces") else obs_space
+        shapes = {k: tuple(v.shape) for k, v in spaces.items()}
+        image = _select_key(config.encoder.cnn_keys, shapes, 3)
+        vector = _select_key(config.encoder.mlp_keys, shapes, 1)
+        if (image is None) == (vector is None):
+            raise NotImplementedError(
+                f"Exactly one image or one vector observation, got {image}, {vector}."
+            )
+        self.obs_key, self.is_image = image or vector, image is not None
 
-        # === Core world model ===
-        self.encoder = networks.MultiEncoder(config.encoder, shapes)
-        self.embed_size = self.encoder.out_dim
-        self.rssm = rssm.RSSM(config.rssm, self.embed_size, self.act_dim)
-        self.reward = networks.MLPHead(config.reward, self.rssm.feat_size)
-        self.cont = networks.MLPHead(config.cont, self.rssm.feat_size)
+        self._discrete = hasattr(act_space, "n")
+        self.act_dim = int(act_space.n) if self._discrete else int(sum(act_space.shape))
 
-        config.actor.shape = (
-            (act_space.n,) if hasattr(act_space, "n") else tuple(map(int, act_space.shape))
-        )
-        self.act_discrete = False
-        if hasattr(act_space, "multi_discrete"):
-            config.actor.dist = config.actor.dist.multi_disc
-            self.act_discrete = True
-            print("Using multi-discrete action space", flush=True)
-        elif hasattr(act_space, "n"):
-            config.actor.dist = config.actor.dist.disc
-            self.act_discrete = True
-            print("Using discrete action space", flush=True)
-        else:
-            config.actor.dist = config.actor.dist.cont
-            print("Using continuous action space", flush=True)
+        with torch.device(self.device):
+            self._build_modules(config, shapes[self.obs_key])
+            self._build_learner(config, act_space)
+        n = sum(p.numel() for g in self.optimizer.param_groups for p in g["params"])
+        print(f"Optimizer has: {n} parameters.", flush=True)
 
-        self.actor = networks.MLPHead(config.actor, self.rssm.feat_size)
-        self.value = networks.MLPHead(config.critic, self.rssm.feat_size)
-        self.slow_target_update = int(config.slow_target_update)
-        self.slow_target_fraction = float(config.slow_target_fraction)
-        self._slow_value = copy.deepcopy(self.value)
-        for param in self._slow_value.parameters():
-            param.requires_grad = False
-        self._slow_value_updates = 0
-
-        # Phase 1: subclass builds its extra components (decoder / projector / prototypes)
-        self._init_extra(config, shapes)
-
-        # NHWC conv weights, once, for every conv the model owns (decoder and
-        # DreamerPro's EMA encoder included). Must precede clone_and_freeze:
-        # `.to()` rebinds `param.data`, which would break its storage sharing.
-        if perf.channels_last:
-            self.to(memory_format=torch.channels_last)
-
-        # Phase 2: collect everything into one shared optimiser
-        modules = self._build_module_dict()
-        for key, module in modules.items():
-            if isinstance(module, nn.Parameter):
-                print(f"{module.numel():>14,}: {key}", flush=True)
-            else:
-                print(f"{sum(p.numel() for p in module.parameters()):>14,}: {key}", flush=True)
-
-        self._named_params = OrderedDict()
-        for name, module in modules.items():
-            if isinstance(module, nn.Parameter):
-                self._named_params[name] = module
-            else:
-                for pname, param in module.named_parameters():
-                    self._named_params[f"{name}.{pname}"] = param
-        print(
-            f"Optimizer has: {sum(p.numel() for p in self._named_params.values())} parameters.",
-            flush=True,
-        )
-
-        def _agc(params):
-            clip_grad_agc_(params, float(config.agc), float(config.pmin), foreach=True)
-
-        self._agc = _agc
-        self._optimizer = LaProp(
-            self._named_params.values(),
-            lr=config.lr,
-            betas=(config.beta1, config.beta2),
-            eps=config.eps,
-            foreach=perf_flags.flags.foreach_laprop,
-        )
-        # Loss scaling belongs to fp16 alone: its 5-bit exponent underflows on
-        # small gradients, so perf.amp="fp16" (r2dreamer parity) needs the
-        # scaler. bf16 shares f32's exponent range and never underflows, and
-        # "off" has nothing to scale — for both, enabled=False turns every
-        # scaler call into an identity/passthrough.
-        self._scaler = GradScaler(
-            device=self.device.type, enabled=(self._amp == "fp16")
-        )
-
-        def lr_lambda(step):
-            if config.warmup:
-                return min(1.0, (step + 1) / config.warmup)
-            return 1.0
-
-        self._scheduler = LambdaLR(self._optimizer, lr_lambda=lr_lambda)
-        self.train()
-        self.clone_and_freeze()
-        # All shapes are static, so cuDNN conv-algorithm autotuning is safe.
-        # TF32 speeds up the float32 ops that autocast keeps out of bfloat16.
         if self.device.type == "cuda":
-            if perf_flags.flags.cudnn_benchmark:
-                torch.backends.cudnn.benchmark = True
-            if perf_flags.flags.tf32:
+            torch.backends.cudnn.benchmark = bool(config.perf.cudnn_benchmark)
+            if config.perf.tf32:
                 torch.set_float32_matmul_precision("high")
-        if config.compile:
-            # compile: true -> torch.compile's "default" mode; or pass a mode
-            # string directly ("reduce-overhead", "max-autotune", ...).
-            mode = config.compile if isinstance(config.compile, str) else "default"
-            print(f"Compiling update function with torch.compile (mode={mode})...", flush=True)
-            self._cal_grad = torch.compile(self._cal_grad, mode=mode)
-            self._compiled = True
-        else:
-            self._compiled = False
 
     # ------------------------------------------------------------------
-    # Subclass hooks
+    # Hooks for variants
     # ------------------------------------------------------------------
 
-    def _init_extra(self, config, shapes):
-        """Build decoder when loss_scales.recon > 0."""
-        if self._loss_scales.get("recon", 0) > 0:
-            self.decoder = networks.MultiDecoder(
-                config.decoder, self.rssm._deter, self.rssm.flat_stoch, shapes,
+    def build_encoder(self, config, obs_shape) -> tuple[nn.Module, int]:
+        """The encoder, ``obs -> (..., embed_dim)``, and ``embed_dim``."""
+        if not self.is_image:
+            return _VectorEncoder(obs_shape[0], config.encoder.mlp), int(config.encoder.mlp.units)
+        cfg, kind = config.encoder.cnn, str(config.image_networks)
+        if kind == "torchrl":
+            encoder = DreamerV3ImageEncoder(
+                obs_shape[0], int(cfg.depth), tuple(cfg.mults), int(cfg.kernel_size)
             )
-            recon = self._loss_scales.pop("recon")
-            self._loss_scales.update({k: recon for k in self.decoder.all_keys})
+            return encoder, encoder.output_features(obs_shape)
+        if kind == "official":
+            encoder = ConvEncoder(cfg, obs_shape)
+            return encoder, encoder.out_dim
+        raise ValueError(f"image_networks must be 'torchrl' or 'official', got {kind!r}.")
 
-    def _build_module_dict(self) -> dict:
-        """Return modules the shared optimiser should train."""
-        mods = {
-            "rssm": self.rssm,
-            "actor": self.actor,
-            "value": self.value,
-            "reward": self.reward,
-            "cont": self.cont,
-            "encoder": self.encoder,
-        }
-        if hasattr(self, "decoder"):
-            mods["decoder"] = self.decoder
-        return mods
+    def build_decoder(self, config, obs_shape) -> nn.Module:
+        """The decoder, ``(state, belief) -> obs``. Only called when ``recon > 0``."""
+        if not self.is_image:
+            return _VectorDecoder(self.feat_dim, obs_shape[0], config.decoder.mlp)
+        cfg = config.decoder.cnn
+        if config.image_networks == "official":
+            return ConvDecoder(cfg, self.belief_dim, self.state_dim, obs_shape)
+        return DreamerV3ImageDecoder(
+            self.feat_dim, obs_shape, int(cfg.depth), tuple(cfg.mults),
+            int(cfg.kernel_size), int(cfg.bspace),
+        )
 
-    def _compute_rep_losses(
-        self, post_stoch, post_deter, feat, embed, data, initial, B, T
-    ) -> dict:
-        """Reconstruction loss when decoder is present."""
-        if not hasattr(self, "decoder"):
-            return {}
-        return {
-            key: torch.mean(-dist.log_prob(data[key]))
-            for key, dist in self.decoder(post_stoch, post_deter).items()
-        }
+    def build_rssm(self, config, embed_dim) -> tuple[RSSMPriorV3, RSSMPosteriorV3]:
+        """Prior and posterior, which share the layout of state and belief."""
+        rssm = config.rssm
+        sizes = dict(
+            hidden_dim=int(rssm.hidden), rnn_hidden_dim=self.belief_dim,
+            num_categoricals=self._stoch, num_classes=self._classes,
+            unimix=float(rssm.unimix_ratio),
+        )
+        prior = RSSMPriorV3(
+            action_shape=torch.Size([self.act_dim]), action_dim=self.act_dim,
+            recurrent_model="block_gru", num_blocks=int(rssm.blocks),
+            num_layers=int(rssm.dyn_layers), prior_num_layers=int(rssm.img_layers), **sizes,
+        )
+        posterior = RSSMPosteriorV3(
+            obs_embed_dim=embed_dim, use_rms_norm=True, num_layers=int(rssm.obs_layers), **sizes
+        )
+        return prior, posterior
 
-    def _post_grad_hook(self):
-        """Called after backward(), before optimizer.step(). Override in subclasses."""
-        pass
+    def build_extra(self, config) -> None:
+        """Create the variant's modules as attributes, e.g. ``self.projector = ...``.
 
-    # ------------------------------------------------------------------
-    # Slow-target + frozen-copy management
-    # ------------------------------------------------------------------
-
-    def _update_slow_target(self):
-        """Update slow-moving value target network."""
-        if self._slow_value_updates % self.slow_target_update == 0:
-            polyak_update(
-                self.value.parameters(),
-                self._slow_value.parameters(),
-                self.slow_target_fraction,
-            )
-        self._slow_value_updates += 1
-
-    def train(self, mode=True):
-        super().train(mode)
-        # slow_value should always be in eval mode
-        self._slow_value.train(False)
-        return self
-
-    def clone_and_freeze(self):
-        """Create no-grad inference copies of the live modules.
-
-        NOTE: ``requires_grad`` affects whether a parameter is updated by the
-        optimiser — it does *not* prevent gradients from flowing through the
-        operations that use those parameters in the forward pass.  The frozen
-        copies are used purely as constant targets inside ``_cal_grad`` so we
-        can evaluate the old value / slow-target without accumulating gradients
-        onto those weights.
+        Runs after every submodule above exists. What requires a gradient is
+        optimised, everything is checkpointed.
         """
-        for attr in ("encoder", "rssm", "reward", "cont", "actor", "value", "_slow_value"):
-            src = getattr(self, attr)
-            frozen = copy.deepcopy(src)
-            for (_, p_src), (_, p_frz) in zip(
-                src.named_parameters(), frozen.named_parameters()
-            ):
-                # Share underlying storage so the frozen copy tracks the live
-                # weights for free — no extra VRAM, no explicit sync needed.
-                p_frz.data = p_src.data
-                p_frz.requires_grad_(False)
-            # _slow_value → _frozen_slow_value
-            dest_name = f"_frozen_{attr.lstrip('_')}"
-            setattr(self, dest_name, frozen)
 
-    def to(self, *args, **kwargs):
-        super().to(*args, **kwargs)
-        # Re-establish shared memory after moving the model to a new device
-        self.clone_and_freeze()
-        return self
+    def representation_losses(self, post) -> tuple[dict, dict]:
+        """The variant's scalar losses, unweighted, and scalar metrics to log.
+
+        Each loss needs a non-zero ``loss_scales`` entry of its name, and the other
+        way round. Runs inside the compiled step, so no Python side effects.
+
+        ``post`` is a ``(B, T)`` TensorDict of the posterior rollout, with gradients.
+        Row t holds a_{t-1} as ``action`` and everything that followed it under
+        ``next``: the observation (``self.obs_key``), ``true_reward``, ``done``,
+        ``terminated``, ``encoded_latents``, ``prior_logits``, ``posterior_logits``,
+        ``state`` and ``belief``. ``is_init`` marks an episode's first row, where the
+        action and the previous latent are zeroed. See also ``features`` and ``observe``.
+        """
+        return {}, {}
+
+    def before_update(self, sample) -> None:
+        """Runs eagerly before every gradient step: EMA targets, schedules.
+
+        Change parameters and buffers in place; the compiled step keeps their addresses.
+        """
+
+    def param_groups(self, config) -> list[dict]:
+        """Optimiser groups: one per ``module_lrs`` entry, and one for the rest."""
+        groups, taken = [], set()
+        for name, lr in (config.get("module_lrs") or {}).items():
+            params = [p for p in self.get_submodule(name).parameters() if p.requires_grad]
+            groups.append({"params": params, "lr": float(lr)})
+            taken.update(map(id, params))
+        rest = [p for p in self.parameters() if p.requires_grad and id(p) not in taken]
+        return [{"params": rest}, *groups]
 
     # ------------------------------------------------------------------
-    # Inference
+    # Helpers for variants
     # ------------------------------------------------------------------
+
+    def features(self, post) -> torch.Tensor:
+        """What the heads and the actor read: ``[belief, state]`` of the posterior."""
+        return torch.cat([post["next", "belief"], post["next", "state"]], -1)
+
+    def observe(self, sample):
+        """Encode a sample and roll the posterior over it, e.g. for an augmented view.
+
+        Needs the keys of ``_to_sample``; returns the ``post`` of ``representation_losses``.
+        """
+        return self._learner.observe(sample)
 
     @torch.no_grad()
-    def act(self, obs, state, eval=False):
-        """Policy inference step.
+    def slow_value(self, belief, state) -> torch.Tensor:
+        """The slow critic's value of any latent, e.g. as a target on predicted ones."""
+        td = TensorDict({"belief": belief, "state": state}, belief.shape[:-1])
+        value = self._learner.value
+        with self.slow_critic.to_module(value, preserve_module_state=False):
+            return value(td)["state_value"]
 
-        obs:   TensorDict of (B, *), keys include "image", "is_first"
-        state: TensorDict with stoch (B, S, K), deter (B, D), prev_action (B, A)
-        """
-        p_obs = self.preprocess(obs)
-        # (B, E)
-        embed = self._frozen_encoder(p_obs)
-        prev_stoch, prev_deter, prev_action = (
-            state["stoch"], state["deter"], state["prev_action"],
+    # ------------------------------------------------------------------
+    # Assembly (TorchRL recipe: build_world_model ... _build_learner)
+    # ------------------------------------------------------------------
+
+    def _build_modules(self, config, obs_shape):
+        self.encoder, self.embed_dim = self.build_encoder(config, obs_shape)
+        self.decoder = self.build_decoder(config, obs_shape) if self.scales["recon"] else None
+        self.prior, self.posterior = self.build_rssm(config, self.embed_dim)
+
+        # Every head reads belief before state.
+        def head(cfg, out):
+            return DreamerV3MLP(
+                self.feat_dim, out, depth=int(cfg.layers), num_cells=int(cfg.units),
+                outscale=float(cfg.outscale),
+            )
+
+        self.reward_head = head(config.reward, int(config.reward.bins))
+        self.cont_head = head(config.cont, 1)
+        self.critic = head(config.critic, int(config.critic.bins))
+        a = config.actor
+        if self._discrete:
+            self.actor = DreamerV3DiscreteActor(
+                self.feat_dim, self.act_dim, depth=int(a.layers), num_cells=int(a.units),
+                unimix=float(a.unimix_ratio),
+            )
+            self.actor[-1].distribution_class = _OneHotAction
+        else:
+            net = _GaussianActor(
+                self.feat_dim, self.act_dim, int(a.layers), int(a.units),
+                float(a.min_std), float(a.max_std), float(a.outscale),
+            )
+            self.actor = ProbabilisticTensorDictSequential(
+                TensorDictModule(net, ["state", "belief"], ["loc", "scale"]),
+                ProbabilisticTensorDictModule(
+                    ["loc", "scale"], ["action"], distribution_class=IndependentNormal,
+                    default_interaction_type=InteractionType.RANDOM,
+                    return_log_prob=True, log_prob_key="action_log_prob",
+                ),
+            )
+        self.build_extra(config)
+
+    def _build_learner(self, config, act_space):
+        scales = self.scales
+        reward_bins, value_bins = int(config.reward.bins), int(config.critic.bins)
+        root, nxt = ["belief", "state"], [("next", "belief"), ("next", "state")]
+
+        # World model.
+        observe = TensorDictSequential(
+            TensorDictModule(
+                self.encoder, [("next", self.obs_key)], [("next", "encoded_latents")]
+            ),
+            RSSMRolloutV3(
+                TensorDictModule(
+                    self.prior, ["state", "belief", "action"],
+                    [("next", "prior_logits"), ("next", "state"), ("next", "belief")],
+                ),
+                TensorDictModule(
+                    self.posterior, [("next", "belief"), ("next", "encoded_latents")],
+                    [("next", "posterior_logits"), ("next", "state")],
+                ),
+                reset_key="is_init",
+            ),
         )
-        # (B, S, K), (B, D)
-        stoch, deter, _ = self._frozen_rssm.obs_step(
-            prev_stoch, prev_deter, prev_action, embed, obs["is_first"]
+        decode, latents = [], [("next", "state"), ("next", "belief")]
+        if self.decoder is not None:
+            if config.decoder.detach:
+                probe = [("next", "probe_state"), ("next", "probe_belief")]
+                decode.append(TensorDictModule(_detach, latents, probe))
+                latents = probe
+            decode += [
+                TensorDictModule(self.decoder, latents, [("next", "reconstruction")]),
+                _cast_float(("next", "reconstruction")),
+            ]
+        reward_decode = SymExpTwoHot(reward_bins)
+        world_model = TensorDictSequential(
+            observe, *decode,
+            TensorDictModule(self.reward_head, nxt, [("next", "reward_logits")]),
+            _cast_float(("next", "reward_logits")),
+            TensorDictModule(reward_decode, [("next", "reward_logits")], [("next", "reward")]),
+            TensorDictModule(self.cont_head, nxt, [("next", "continue_pred")]),
+            _cast_float(("next", "continue_pred")),
         )
-        # (B, F)
-        feat = self._frozen_rssm.get_feat(stoch, deter)
-        action_dist = self._frozen_actor(feat)
-        # (B, A)
-        action = action_dist.mode if eval else action_dist.rsample()
-        return action, TensorDict(
-            {"stoch": stoch, "deter": deter, "prev_action": action},
-            batch_size=state.batch_size,
+        continuation = TensorDictSequential(
+            TensorDictModule(self.cont_head, root, ["continue_logits"]),
+            _cast_float("continue_logits"),
+            TensorDictModule(nn.Sigmoid(), ["continue_logits"], ["continuation"]),
         )
+        value = TensorDictSequential(
+            TensorDictModule(self.critic, root, ["state_value_logits"]),
+            _cast_float("state_value_logits"),
+            TensorDictModule(SymExpTwoHot(value_bins), ["state_value_logits"], ["state_value"]),
+        )
+
+        # Imagination environment, sharing the prior and the reward head.
+        imagination = DreamerEnv(
+            WorldModelWrapper(
+                TensorDictModule(self.prior, ["state", "belief", "action"], ["_", "state", "belief"]),
+                TensorDictSequential(
+                    TensorDictModule(self.reward_head, root, ["reward_logits"]),
+                    _cast_float("reward_logits"),
+                    TensorDictModule(reward_decode, ["reward_logits"], ["reward"]),
+                ),
+            ),
+            prior_shape=(self.state_dim,), belief_shape=(self.belief_dim,), device=self.device,
+        )
+        imagination.observation_spec = Composite(
+            state=Unbounded(self.state_dim), belief=Unbounded(self.belief_dim), device=self.device
+        )
+        imagination.state_spec = imagination.observation_spec.clone()
+        imagination.action_spec = act_space.to(self.device)
+        imagination.reward_spec = Unbounded((1,), device=self.device)
+
+        # Losses, with the settings the recipe passes explicitly.
+        model_loss = _ModelLoss(
+            world_model, self.representation_losses, scales,
+            lambda_reco=scales["recon"], lambda_reward=scales["rew"], lambda_continue=scales["con"],
+            lambda_dynamic=scales["dyn"], lambda_representation=scales["rep"], kl_mode="separate",
+            unimix=float(config.rssm.unimix_ratio), free_bits=float(config.kl_free),
+            num_reward_bins=reward_bins, reco_symlog=not self.is_image,
+            continue_target_scale=1 - 1 / self._horizon, global_average=False, detach_output=False,
+        )
+        # TorchRL's loss always compares two keys. Without a decoder it gets the
+        # observation twice: a zero with no gradient.
+        model_loss.set_keys(
+            pixels=self.obs_key, reco_pixels="reconstruction" if decode else self.obs_key
+        )
+        actor_loss = DreamerV3ActorLoss(
+            self.actor, value, imagination, continuation_model=continuation,
+            imagination_horizon=int(config.imag_horizon), entropy_bonus=float(config.act_entropy),
+            use_reinforce=True,
+        )
+        # The continuation target already carries the discount (official `contdisc`).
+        actor_loss.make_value_estimator(
+            ValueEstimators.TDLambda, gamma=1.0, lmbda=float(config.lamb)
+        )
+        value_loss = DreamerV3ValueLoss(
+            value, value_loss="two_hot", num_value_bins=value_bins, actor_loss=actor_loss,
+            slow_critic_regularization=1.0,
+        )
+        loss = DreamerV3Loss(
+            model_loss, actor_loss, value_loss, replay_value_loss_weight=scales["repval"],
+            continuation_horizon=float(self._horizon), lmbda=float(config.lamb),
+        )
+        # The rest of the learner's state; the networks are attributes already.
+        self.slow_critic = value_loss.target_value_model_params
+        self.return_norm = actor_loss.retnorm
+        loss.to(self.device)
+        super().to(self.device)
+
+        self.optimizer = DreamerV3Optimizer(
+            self.param_groups(config),
+            lr=float(config.lr), agc=float(config.agc), parameter_norm_min=float(config.pmin),
+            beta1=float(config.beta1), beta2=float(config.beta2), eps=float(config.eps),
+            warmup_steps=int(config.warmup),
+        )
+        compiled = bool(config.compile) and self.device.type == "cuda"
+        stepper = DreamerV3OptimizationStepper(
+            loss, self.optimizer, SoftUpdate(value_loss, tau=float(config.slow_target_fraction)),
+            compile_train_step=compiled, cudagraph=compiled,
+            compile_mode=config.compile if isinstance(config.compile, str) else "default",
+            mixed_precision=self._mixed_precision,
+            # No RSSM scan. Compiled together with it, imagined actions are not drawn
+            # from the policy (scripts/lena_dreamer/compiled_sampling.py), and its loop
+            # counter needs a C++ compiler on the node.
+            rssm_scan_unroll=None,
+        )
+        policy = TensorDictSequential(
+            TensorDictModule(self.encoder, [self.obs_key], ["encoded_latents"]),
+            RSSMStateEstimatorV3(self.prior, self.posterior),
+            self.actor,
+        )
+        # In a namespace, not as submodules: they only hold the modules above again.
+        self._learner = SimpleNamespace(
+            loss=loss, stepper=stepper, observe=observe, value=value, policy=policy,
+            needs_warmup=compiled,
+        )
+
+    def to(self, *args, **kwargs):
+        """Built on its device: moving would detach the optimiser and compiled step."""
+        device = torch._C._nn._parse_to(*args, **kwargs)[0]
+        resolve = lambda d: torch.empty(0, device=d).device  # noqa: E731  cuda -> cuda:0
+        if device is not None and resolve(device) != resolve(self.device):
+            raise ValueError(f"Built on {self.device}; set dreamer_config.device instead.")
+        return self
+
+    # ------------------------------------------------------------------
+    # Acting
+    # ------------------------------------------------------------------
 
     @torch.no_grad()
     def get_initial_state(self, B):
-        stoch, deter = self.rssm.initial(B)
-        action = torch.zeros(B, self.act_dim, dtype=torch.float32, device=self.device)
+        zeros = lambda n: torch.zeros(B, n, device=self.device)  # noqa: E731
         return TensorDict(
-            {"stoch": stoch, "deter": deter, "prev_action": action}, batch_size=(B,)
+            {"stoch": zeros(self.state_dim), "deter": zeros(self.belief_dim),
+             "prev_action": zeros(self.act_dim)},
+            batch_size=(B,),
         )
 
     @torch.no_grad()
-    def video_pred(self, data, initial):
-        """Return a (B, T, C, H*3, W) video tile: truth / reconstruction / open-loop."""
-        if not hasattr(self, "decoder"):
-            raise NotImplementedError("video_pred requires loss_scales.recon > 0.")
-        if "image" not in self.decoder.cnn_shapes:
-            # Proprioceptive stacks (DMC Proprio) decode vectors, not images —
-            # there is nothing to render. Callers gate on this; the explicit
-            # error is for direct use.
-            raise NotImplementedError(
-                "video_pred requires an image decoder head; this decoder emits "
-                f"{self.decoder.all_keys}. Set encoder/decoder cnn_keys to match "
-                "an image observation key."
-            )
-        p_data = self.preprocess(data)
-        B = min(p_data["action"].shape[0], 6)
-        # (B, T, E)
-        embed = self.encoder(p_data)
-        post_stoch, post_deter, _ = self.rssm.observe(
-            embed[:B, :5],
-            p_data["action"][:B, :5],
-            tuple(val[:B] for val in initial),
-            p_data["is_first"][:B, :5],
+    def act(self, obs, state, eval=False):
+        """One policy step on ``(B,)`` observations; returns the action and next state.
+
+        Acting uses eval mode and ``update`` train mode, for a variant's batch norm.
+        """
+        self.eval()
+        td = TensorDict(
+            {
+                self.obs_key: obs[self.obs_key].float(),
+                "is_init": obs["is_first"].bool(),
+                "state": state["stoch"].float(),
+                "belief": state["deter"].float(),
+                "previous_action": state["prev_action"].float(),
+            },
+            batch_size=state.batch_size,
         )
-        recon = self.decoder(post_stoch, post_deter)["image"].mode()[:B]
-        prior_stoch, prior_deter = self.rssm.imagine_with_action(
-            post_stoch[:, -1], post_deter[:, -1], p_data["action"][:B, 5:],
+        mode = ExplorationType.DETERMINISTIC if eval else ExplorationType.RANDOM
+        with set_exploration_type(mode), self._autocast():
+            td = self._learner.policy(td)
+        action = td["action"].float()
+        return action, TensorDict(
+            {"stoch": td["state"], "deter": td["belief"], "prev_action": action},
+            batch_size=state.batch_size,
         )
-        openl = self.decoder(prior_stoch, prior_deter)["image"].mode()
-        model = torch.cat([recon[:, :5], openl], 1)
-        truth = p_data["image"][:B]
-        error = (model - truth + 1.0) / 2.0
-        return torch.cat([truth, model, error], 3)
+
+    def _autocast(self):
+        return torch.autocast(
+            self.device.type, dtype=torch.bfloat16, enabled=self._mixed_precision
+        )
 
     # ------------------------------------------------------------------
     # Training
     # ------------------------------------------------------------------
 
-    def update(self, data: TensorDict, initial: tuple[torch.Tensor, torch.Tensor]):
-        p_data = self.preprocess(data)
-        self._update_slow_target()
-        # `cudagraph_mark_step_begin` is only meaningful under the CUDA graphs
-        # that `compile(mode="reduce-overhead")` captures.
-        if self._compiled:
-            torch.compiler.cudagraph_mark_step_begin()
-        amp = (
-            contextlib.nullcontext()
-            if self._amp == "off"
-            else autocast(
-                device_type=self.device.type,
-                dtype=torch.bfloat16 if self._amp == "bf16" else torch.float16,
-            )
-        )
-        with amp:
-            (stoch, deter), mets = self._cal_grad(p_data, initial)
-        # unscale_ before AGC so clipping sees real (not fp16-scaled) grad norms;
-        # a no-op unless perf.amp="fp16", the only mode with a live scaler.
-        self._scaler.unscale_(self._optimizer)
-        self._post_grad_hook()
-        if self._log_grads:
-            old_params = [p.data.clone().detach() for p in self._named_params.values()]
-            grads = [p.grad for p in self._named_params.values() if p.grad is not None]
-            mets["opt/grad_norm"] = tools.compute_global_norm(grads)
-            mets["opt/grad_rms"] = tools.compute_rms(grads)
-        self._agc(self._named_params.values())
-        self._scaler.step(self._optimizer)
-        self._scaler.update()
-        self._scheduler.step()
-        self._optimizer.zero_grad(set_to_none=True)
-        mets["opt/lr"] = self._scheduler.get_last_lr()[0]
-        mets["opt/grad_scale"] = self._scaler.get_scale()
-        if self._log_grads:
-            updates = [
-                new - old
-                for new, old in zip(self._named_params.values(), old_params)
-            ]
-            mets["opt/param_rms"] = tools.compute_rms(list(self._named_params.values()))
-            mets["opt/update_rms"] = tools.compute_rms(updates)
-        return (stoch.detach(), deter.detach()), mets
+    def _to_sample(self, data, initial):
+        """Replay rows -> TorchRL transitions.
 
-    def _cal_grad(self, data, initial):
-        """Compute all losses and call .backward() for one batch.
-
-        Notes
-        -----
-        1. World model: posterior RSSM rollout + KL (dyn + rep).
-        2. Variant representation losses dispatched via _compute_rep_losses()
-           (decoder recon, Barlow Twins, InfoNCE, SwAV prototypes …).
-        3. Imagination rollout for actor-critic updates (policy + value losses).
-        4. Replay-based value learning that keeps gradients flowing through the
-           world model (repval loss).
+        Row t holds o_t, what arrived with it, and a_{t-1}. In TorchRL's layout
+        o_t is the ``next`` observation of the transition that took a_{t-1}. On an
+        episode's first row the rollout zeroes state, belief and action, so the
+        reset observation is trained on, as in the official code.
         """
-        # data: TensorDict (B, T, *), initial: (stoch (B, S, K), deter (B, D))
-        losses = {}
-        metrics = {}
         B, T = data.shape
-
-        # === World model: posterior rollout + KL ===
-        # (B, T, E)
-        embed = self.encoder(data)
-        # (B, T, S, K), (B, T, D), (B, T, S, K)
-        post_stoch, post_deter, post_logit = self.rssm.observe(
-            embed, data["action"], initial, data["is_first"]
-        )
-        # (B, T, S, K)
-        _, prior_logit = self.rssm.prior(post_deter)
-        dyn_loss, rep_loss = self.rssm.kl_loss(post_logit, prior_logit, self.kl_free)
-        losses["dyn"] = torch.mean(dyn_loss)
-        losses["rep"] = torch.mean(rep_loss)
-
-        # === Variant representation losses (decoder / BT / prototypes …) ===
-        # (B, T, F)
-        feat = self.rssm.get_feat(post_stoch, post_deter)
-        losses.update(
-            self._compute_rep_losses(post_stoch, post_deter, feat, embed, data, initial, B, T)
+        flag = lambda key: data[key].bool().reshape(B, T, 1)  # noqa: E731
+        stoch, deter = initial
+        return TensorDict(
+            {
+                # The rollout reads the carry at t = 0 only.
+                "state": stoch.reshape(B, 1, -1).expand(B, T, -1),
+                "belief": deter.reshape(B, 1, -1).expand(B, T, -1),
+                "action": data["action"].float(),
+                "is_init": flag("is_first"),
+                "next": {
+                    self.obs_key: data[self.obs_key].float(),
+                    "reward": data["reward"].float().reshape(B, T, 1),
+                    "done": flag("is_last"),
+                    "terminated": flag("is_terminal"),
+                },
+            },
+            batch_size=(B, T),
         )
 
-        # === Reward + continuation ===
-        losses["rew"] = torch.mean(
-            -self.reward(feat).log_prob(to_f32(data["reward"]))
-        )
-        cont = 1.0 - to_f32(data["is_terminal"])
-        losses["con"] = torch.mean(-self.cont(feat).log_prob(cont))
+    def update(self, data, initial):
+        """One gradient step. Returns the posterior latents for replay, and metrics."""
+        self.train()
+        sample = self._to_sample(data, initial)
+        if self._learner.needs_warmup:
+            self._warmup(sample)
+        self.before_update(sample)
+        out = self._learner.stepper.step(None, sample)
+        context = sample["replay_context"]
+        return (context["state"], context["belief"]), self._metrics(out)
 
-        metrics["dyn_entropy"] = torch.mean(self.rssm.get_dist(prior_logit).entropy())
-        metrics["rep_entropy"] = torch.mean(self.rssm.get_dist(post_logit).entropy())
+    def _warmup(self, sample):
+        print("Compiling the DreamerV3 learner step...", flush=True)
+        # The stepper runs the losses without training; it restores the buffers of
+        # TorchRL's modules, this also covers a variant's (batch norm statistics).
+        buffers = [(b, b.clone()) for b in self.buffers()]
+        self._learner.stepper.warmup(sample)
+        with torch.no_grad():
+            for buffer, saved in buffers:
+                buffer.copy_(saved)
+        self._learner.needs_warmup = False
 
-        # === Imagination rollout for actor-critic ===
-        # (B*T, S, K), (B*T, D)
-        start = (
-            post_stoch.reshape(-1, *post_stoch.shape[2:]).detach(),
-            post_deter.reshape(-1, *post_deter.shape[2:]).detach(),
-        )
-        # (B*T, T_imag, F), (B*T, T_imag, A)
-        imag_feat, imag_action = self._imagine(start, self.imag_horizon + 1)
-        imag_feat, imag_action = imag_feat.detach(), imag_action.detach()
+    def _metrics(self, out):
+        """Losses unweighted, under the names the runs before TorchRL 0.15 logged."""
+        weighted = {
+            self.obs_key: ("loss_model_reco", "recon"), "rew": ("loss_model_reward", "rew"),
+            "con": ("loss_model_continue", "con"), "dyn": ("loss_model_dynamic", "dyn"),
+            "rep": ("loss_model_representation", "rep"),
+        }
+        mets = {
+            f"loss/{k}": out[key] / self.scales[s]
+            for k, (key, s) in weighted.items() if self.scales[s]
+        }
+        mets["loss/policy"], mets["loss/value"] = out["loss_actor"], out["loss_value"]
+        mets["loss/repval"] = out["replay_value"]
+        mets.update({k.removeprefix("variant/"): v for k, v in out.items() if k.startswith("variant/")})
+        mets["opt/loss"] = sum(v for k, v in out.items() if k.startswith("loss_"))
+        mets["action_entropy"] = out["actor_entropy"]
+        mets["ret_005"], mets["ret_095"] = out["return_low"], out["return_high"]
+        mets["con"] = out["continuation_mean"]
+        group = self.optimizer.param_groups[0]
+        warmup = group["warmup_steps"]
+        mets["opt/lr"] = group["lr"] * (min(1.0, (group["step"] - 1) / warmup) if warmup else 1.0)
+        return mets
 
-        # (B*T, T_imag, 1)
-        imag_reward = self._frozen_reward(imag_feat).mode()
-        # (B*T, T_imag, 1)  probability of continuation
-        imag_cont = self._frozen_cont(imag_feat).mean
-        # r2dreamer always computed a single trainable value forward per site
-        # and reused it for both log_prob terms in the value loss below (never
-        # called self.value twice there). perf.dedup_value only toggles the
-        # *target* value: True reuses imag_value_dist's mode — the frozen copy
-        # shares weights with the trainable one, so this is numerically
-        # identical to a separate frozen forward; False makes that separate
-        # forward, which is the one genuinely redundant call r2dreamer's
-        # original code had.
-        imag_value_dist = self.value(imag_feat)
-        if perf_flags.flags.dedup_value:
-            # (B*T, T_imag, 1)
-            imag_value = imag_value_dist.mode().detach()
-        else:
-            imag_value = self._frozen_value(imag_feat).mode()
-        imag_slow_value = self._frozen_slow_value(imag_feat).mode()
-        disc = 1 - 1 / self.horizon
-        # (B*T, T_imag, 1)
-        weight = torch.cumprod(imag_cont * disc, dim=1)
-        # (B*T, T_imag-1, 1)
-        ret = self._lambda_return(
-            torch.zeros_like(imag_cont), 1 - imag_cont,
-            imag_reward, imag_value, imag_value, disc, self.lamb,
-        )
-        ret_offset, ret_scale = self.return_ema(ret)
-        # (B*T, T_imag-1, 1)
-        adv = (ret - imag_value[:, :-1]) / ret_scale
+    # ------------------------------------------------------------------
+    # Checkpointing: networks, slow critic and return scale are in state_dict()
+    # ------------------------------------------------------------------
 
-        policy = self.actor(imag_feat)
-        # (B*T, T_imag-1, 1)
-        logpi = policy.log_prob(imag_action)[:, :-1].unsqueeze(-1)
-        entropy = policy.entropy()[:, :-1].unsqueeze(-1)
-        losses["policy"] = torch.mean(
-            weight[:, :-1].detach() * -(logpi * adv.detach() + self.act_entropy * entropy)
-        )
-        tar_padded = torch.cat([ret, 0 * ret[:, -1:]], 1)
-        losses["value"] = torch.mean(
-            weight[:, :-1].detach()
-            * (
-                -imag_value_dist.log_prob(tar_padded.detach())
-                - imag_value_dist.log_prob(imag_slow_value.detach())
-            )[:, :-1].unsqueeze(-1)
-        )
+    def optim_state_dict(self):
+        return self._learner.stepper.state_dict()
 
-        ret_normed = (ret - ret_offset) / ret_scale
-        metrics["ret"] = torch.mean(ret_normed)
-        metrics["ret_005"] = self.return_ema.ema_vals[0]
-        metrics["ret_095"] = self.return_ema.ema_vals[1]
-        metrics["adv"] = torch.mean(adv)
-        metrics["adv_std"] = torch.std(adv)
-        metrics["con"] = torch.mean(imag_cont)
-        metrics["rew"] = torch.mean(imag_reward)
-        metrics["val"] = torch.mean(imag_value)
-        metrics["tar"] = torch.mean(ret)
-        metrics["slowval"] = torch.mean(imag_slow_value)
-        metrics["weight"] = torch.mean(weight)
-        metrics["action_entropy"] = torch.mean(entropy)
-        metrics.update(tools.tensorstats(imag_action, "action"))
+    def load_optim_state_dict(self, state):
+        self._learner.stepper.load_state_dict(state)
 
-        # === Replay-based value learning (gradients flow through world model) ===
-        last = to_f32(data["is_last"])
-        term = to_f32(data["is_terminal"])
-        reward = to_f32(data["reward"])
-        feat = self.rssm.get_feat(post_stoch, post_deter)
-        boot = ret[:, 0].reshape(B, T, 1)
-        # Same ground-truth trade-off as the imagination block above.
-        rep_value_dist = self.value(feat)
-        if perf_flags.flags.dedup_value:
-            value = rep_value_dist.mode().detach()
-        else:
-            value = self._frozen_value(feat).mode()
-        slow_value = self._frozen_slow_value(feat).mode()
-        ret = self._lambda_return(last, term, reward, value, boot, disc, self.lamb)
-        ret_padded = torch.cat([ret, 0 * ret[:, -1:]], 1)
-        losses["repval"] = torch.mean(
-            (1.0 - last)[:, :-1]
-            * (
-                -rep_value_dist.log_prob(ret_padded.detach())
-                - rep_value_dist.log_prob(slow_value.detach())
-            )[:, :-1].unsqueeze(-1)
-        )
-        metrics.update(tools.tensorstats(ret, "ret_replay"))
-        metrics.update(tools.tensorstats(value, "value_replay"))
-        metrics.update(tools.tensorstats(slow_value, "slow_value_replay"))
+    # ------------------------------------------------------------------
+    # Diagnostics
+    # ------------------------------------------------------------------
 
-        total_loss = sum(v * self._loss_scales[k] for k, v in losses.items())
-        self._scaler.scale(total_loss).backward()
-        metrics.update({f"loss/{name}": loss for name, loss in losses.items()})
-        metrics["opt/loss"] = total_loss
-        return (post_stoch, post_deter), metrics
+    @property
+    def renders_video(self) -> bool:
+        """Whether ``video_pred`` works: there is a decoder and it draws images."""
+        return self.is_image and self.decoder is not None
 
     @torch.no_grad()
-    def _imagine(self, start, imag_horizon):
-        """Roll out the policy in latent space for imag_horizon steps.
-
-        Returns (B*T, T_imag, F) features and (B*T, T_imag, A) actions.
-        """
-        # (B, S, K), (B, D)
-        feats, actions = [], []
-        stoch, deter = start
-        for _ in range(imag_horizon):
-            # (B, F)
-            feat = self._frozen_rssm.get_feat(stoch, deter)
-            # (B, A)
-            action = self._frozen_actor(feat).rsample()
-            feats.append(feat)
-            actions.append(action)
-            stoch, deter = self._frozen_rssm.img_step(stoch, deter, action)
-        # (B, T_imag, F), (B, T_imag, A)
-        return torch.stack(feats, dim=1), torch.stack(actions, dim=1)
-
-    @torch.no_grad()
-    def _lambda_return(self, last, term, reward, value, boot, disc, lamb):
-        """Compute lambda-return targets.
-
-        lamb=1 → discounted Monte-Carlo return.
-        lamb=0 → fixed 1-step TD return.
-        """
-        assert last.shape == term.shape == reward.shape == value.shape == boot.shape
-        live = (1 - to_f32(term))[:, 1:] * disc
-        cont = (1 - to_f32(last))[:, 1:] * lamb
-        interm = reward[:, 1:] + (1 - cont) * live * boot[:, 1:]
-        out = [boot[:, -1]]
-        for i in reversed(range(live.shape[1])):
-            out.append(interm[:, i] + live[:, i] * cont[:, i] * out[-1])
-        return torch.stack(list(reversed(out))[:-1], 1)
-
-    @torch.no_grad()
-    def preprocess(self, data):
-        if "image" in data:
-            data["image"] = to_f32(data["image"])
-        return data
+    def video_pred(self, data, initial, context=5):
+        """``(B, T, C, 3H, W)`` tile: truth / reconstruction then open loop / error."""
+        self.eval()
+        B = min(data.shape[0], 6)
+        sample = self._to_sample(data[:B], tuple(x[:B] for x in initial))
+        with self._autocast():
+            post = self.observe(sample[:, :context])["next"]
+            states, beliefs = [post["state"]], [post["belief"]]
+            state, belief = post["state"][:, -1], post["belief"][:, -1]
+            for t in range(context, data.shape[1]):
+                _, state, belief = self.prior(state, belief, sample["action"][:, t])
+                states.append(state[:, None])
+                beliefs.append(belief[:, None])
+            model = self.decoder(torch.cat(states, 1), torch.cat(beliefs, 1)).float()
+        truth = sample["next", self.obs_key]
+        return torch.cat([truth, model, (model - truth + 1.0) / 2.0], 3)

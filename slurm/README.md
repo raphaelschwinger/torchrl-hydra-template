@@ -40,7 +40,7 @@ downloads per job. `env.sh` keeps everything on the node-local persistent cache
 |---|---|
 | `uv-cache/`, `uv-python/` | uv wheel cache and managed interpreters |
 | `venvs/<sha256(uv.lock + .python-version)[:12]>/` | deps-only venv shared by all jobs on the node with that lock; `.ok` stamp marks a complete build |
-| `inductor/`, `triton/` | `torch.compile` caches: only the first Dreamer job per node pays the cold max-autotune compile |
+| `inductor/`, `triton/` | `torch.compile` caches: only the first Dreamer job per node pays the cold compile |
 | `tools/ziglang-0.14.1/` | C compiler for Triton's launcher stubs; the nodes have no gcc. `slurm/zigcc` wraps `zig cc` and is set as `CC` |
 
 The first job on a node builds the venv under `flock`. Concurrent jobs wait on

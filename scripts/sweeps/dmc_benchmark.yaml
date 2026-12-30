@@ -11,8 +11,8 @@
 # queue does not end on a multi-hour tail.
 #
 # Dreamer rows run eager in fp32: on Lena's RTX 2080 Ti (Turing) bf16 is
-# emulated and max-autotune never finishes tuning (64 KB shared-memory limit);
-# eager fp32 measured fastest there (~16.6 agent steps/s on walker-walk).
+# emulated. That was the fastest setting of the hand-written DreamerV3 (before
+# 2026-12-30) there; `compile=true` now works on Turing and is worth a try.
 #
 # finger's dm_control task is turn_hard, so its id is finger-turn_hard
 # (environment/dmc.yaml splits on the first hyphen only). DDPG is CPU-only and lives in

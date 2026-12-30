@@ -13,8 +13,10 @@ import torch
 from tensordict import TensorDictBase
 from torchrl.envs.transforms import NoopResetEnv as _TorchRLNoopResetEnv
 from torchrl.envs.transforms import Transform
-from torchrl.envs.transforms.transforms import _MAX_NOOPS_TRIALS
 from torchrl.envs.utils import step_mdp
+
+# torchrl's retry limit (private there, and its module moved between releases).
+_MAX_NOOPS_TRIALS = 10
 
 
 class MaxAndSkipEnv(gym.Wrapper):
@@ -97,7 +99,7 @@ class NoopResetEnv(_TorchRLNoopResetEnv):
     actions lose lives fast (Breakout: FIRE launches the ball) a run eventually
     draws that streak and crashes mid-training.
 
-    This is torchrl 0.11's loop, drawing the same random numbers, so every reset
+    This is torchrl's loop (0.11 to 0.15), drawing the same random numbers, so every reset
     torchrl completes is unchanged; where torchrl would raise, the state right
     after the last reset is kept instead (no no-ops applied).
     """

@@ -6,9 +6,11 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     # Core deep learning
-    "torch>=2.3.0",
-    "torchrl>=0.5.0",
-    "tensordict>=0.5.0",
+    # TorchRL's compiled extension (prioritized replay) is built against one torch
+    # release: the 0.15 wheels do not load on torch < 2.14.1. Upgrade them together.
+    "torch>=2.14.1,<2.15",
+    "torchrl>=0.15.0,<0.16",
+    "tensordict>=0.15.7,<0.16",
     # Config management
     "hydra-core>=1.3.2",
     "omegaconf>=2.3.0",

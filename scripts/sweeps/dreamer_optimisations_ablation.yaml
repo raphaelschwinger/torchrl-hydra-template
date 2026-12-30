@@ -13,6 +13,11 @@
 # therefore spells out every flag instead of relying on the defaults: the
 # baseline switches all off and each row switches exactly one back on.
 # So a tweak that earns its keep shows up as a NEGATIVE delta.
+#
+# Ablates the TorchRL-based DreamerV3 (exp_name `dreamer_trl_ablation_*`). The rows
+# of the hand-written one (`dreamer_ablation_*`, before 2026-12-30) are in this file
+# at 39ad378; its static_pad, dedup_value, foreach_laprop, channels_last and fp16
+# do not exist any more.
 
 common:
   # W&B tag for every cell of this sweep, so a run is traceable back to the
@@ -23,8 +28,7 @@ common:
   # wall-clock, where a second seed buys run-to-run variance rather than a
   # result. Rows whose claim is about SCORE override this with
   # `seeds: [1, 2, 3, 4, 5]` — every `semantics_preserving: false` row, plus
-  # `baseline` and `combined`, which those rows are compared against. The one
-  # exception is `channels_last_amp_cudnn`, a single debugging run.
+  # `baseline` and `combined`, which those rows are compared against.
   seeds: [1]
   total_frames: 100_000
   overrides:
@@ -45,15 +49,11 @@ runs:
     seeds: [1, 2, 3, 4, 5]
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_baseline
+      - exp_name=dreamer_trl_ablation_baseline
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
 
   # ----------------------------------------------------------------- network
@@ -61,20 +61,15 @@ runs:
     label: "torch.compile"
     axis: network
     semantics_preserving: true
-    # `true` = torch.compile's default mode, as in BBF's row. Unlike BBF, only
-    # the update step (`_cal_grad`: losses + backward) is compiled; acting
-    # (`act`) and the optimiser step stay eager.
+    # Losses and backward, compiled around an RSSM scan and captured in a CUDA
+    # graph; acting and the optimiser step stay eager.
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_compile
+      - exp_name=dreamer_trl_ablation_compile
       - algorithm.dreamer_config.compile=true
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
 
   max_autotune:
@@ -83,70 +78,11 @@ runs:
     semantics_preserving: true
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_max_autotune_no_graphs
+      - exp_name=dreamer_trl_ablation_max_autotune_no_graphs
       - algorithm.dreamer_config.compile=max-autotune-no-cudagraphs
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-  max_autotune_full:
-    label: "torch.compile (max-autotune)"
-    axis: network
-    semantics_preserving: true
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_max_autotune
-      - algorithm.dreamer_config.compile=max-autotune
-      - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-  reduce-overhead:
-    label: "torch.compile (reduce-overhead)"
-    axis: network
-    semantics_preserving: true
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_reduce_overhead
-      - algorithm.dreamer_config.compile=reduce-overhead
-      - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-
-  amp_fp16:
-    label: "Mixed precision (fp16 + GradScaler)"
-    axis: network
-    seeds: [1, 2, 3, 4, 5]
-    # r2dreamer's scheme: fp16's 5-bit exponent underflows, so the scaling is required.
-    semantics_preserving: false
-    enabled: false
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_amp_fp16
-      - algorithm.dreamer_config.compile=false
-      - algorithm.dreamer_config.perf.amp=fp16
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
 
   amp_bf16:
@@ -157,78 +93,11 @@ runs:
     semantics_preserving: false
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_amp_bf16
+      - exp_name=dreamer_trl_ablation_amp_bf16
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=bf16
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-  static_pad:
-    label: "Static conv padding"
-    axis: network
-    semantics_preserving: true
-    experiment: dreamer/atari100k
-    enabled: false
-    overrides:
-      - exp_name=dreamer_ablation_static_pad
-      - algorithm.dreamer_config.compile=false
-      - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=true
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-  channels_last:
-    label: "Channels-last"
-    axis: network
-    semantics_preserving: true
-    # Same knob as bbf_optimisations_ablation.yaml's row. Measured with compile
-    # off like every other single-tweak row; under compile inductor already
-    # lays convs out NHWC, so the gain there is expected to vanish.
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_channels_last
-      - algorithm.dreamer_config.compile=false
-      - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=true
-      - algorithm.buffer_config.pin_memory=false
-
-  channels_last_amp_cudnn:
-    label: "Channels-last + fp16 + cuDNN benchmark"
-    axis: network
-    # One debugging run for channels_last, not a result row: checks whether it
-    # pays off where cuDNN's NHWC kernels are tuned (fp16 autocast, benchmarked
-    # algorithm choice), since the f32 `channels_last` row came out slower than
-    # the baseline in the earlier (archived) sweep. Its `amp_fp16` and
-    # `cudnn_benchmark` references are disabled, so the gain cannot be split
-    # between the three knobs. fp16 changes numerics, hence not
-    # semantics-preserving.
-    seeds: [1]
-    semantics_preserving: false
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_channels_last_amp_cudnn
-      - algorithm.dreamer_config.compile=false
-      - algorithm.dreamer_config.perf.amp=fp16
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=true
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=true
       - algorithm.buffer_config.pin_memory=false
 
   cudnn_benchmark:
@@ -238,15 +107,11 @@ runs:
     enabled: true
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_cudnn_benchmark
+      - exp_name=dreamer_trl_ablation_cudnn_benchmark
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=true
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
 
   tf32:
@@ -256,52 +121,11 @@ runs:
     enabled: true
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_tf32
+      - exp_name=dreamer_trl_ablation_tf32
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=true
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-  # --------------------------------------------------------------- optimiser
-  dedup_value:
-    label: "Deduplicated value forward"
-    axis: network
-    semantics_preserving: true
-    enabled: false
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_dedup_value
-      - algorithm.dreamer_config.compile=false
-      - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=true
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
-      - algorithm.buffer_config.pin_memory=false
-
-  foreach_laprop:
-    label: "Batched LaProp step"
-    axis: network
-    semantics_preserving: true
-    enabled: false
-    experiment: dreamer/atari100k
-    overrides:
-      - exp_name=dreamer_ablation_foreach_laprop
-      - algorithm.dreamer_config.compile=false
-      - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
-      - algorithm.dreamer_config.perf.cudnn_benchmark=false
-      - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=true
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
 
   # -------------------------------------------------------------------- data
@@ -311,15 +135,11 @@ runs:
     semantics_preserving: true
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_pin_memory
+      - exp_name=dreamer_trl_ablation_pin_memory
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=true
 
   gpu_replay:
@@ -330,15 +150,11 @@ runs:
     # rows above this one does not appear in the baseline's override list.
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_gpu_replay
+      - exp_name=dreamer_trl_ablation_gpu_replay
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
       - algorithm.buffer_config.storage_device=cuda
 
@@ -355,15 +171,11 @@ runs:
     enabled: false
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_batch32
+      - exp_name=dreamer_trl_ablation_batch32
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
       - algorithm.buffer_config.batch_size=32
 
@@ -374,15 +186,11 @@ runs:
     semantics_preserving: false
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_batch8
+      - exp_name=dreamer_trl_ablation_batch8
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
       - algorithm.buffer_config.batch_size=8
 
@@ -395,15 +203,11 @@ runs:
     enabled: true
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_train_ratio256
+      - exp_name=dreamer_trl_ablation_train_ratio256
       - algorithm.dreamer_config.compile=false
       - algorithm.dreamer_config.perf.amp=off
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=false
       - algorithm.dreamer_config.perf.tf32=false
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=false
       - algorithm.buffer_config.pin_memory=false
       - algorithm.train_ratio=256
 
@@ -415,15 +219,11 @@ runs:
     seeds: [1, 2, 3, 4, 5]
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_combined
-      - algorithm.dreamer_config.compile=max-autotune
+      - exp_name=dreamer_trl_ablation_combined
+      - algorithm.dreamer_config.compile=true
       - algorithm.dreamer_config.perf.amp=bf16
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=true
       - algorithm.dreamer_config.perf.tf32=true
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=true
       - algorithm.buffer_config.pin_memory=true
 
   combined_train_ratio256:
@@ -437,14 +237,10 @@ runs:
     seeds: [1, 2, 3, 4, 5]
     experiment: dreamer/atari100k
     overrides:
-      - exp_name=dreamer_ablation_combined_train_ratio256
-      - algorithm.dreamer_config.compile=max-autotune
+      - exp_name=dreamer_trl_ablation_combined_train_ratio256
+      - algorithm.dreamer_config.compile=true
       - algorithm.dreamer_config.perf.amp=bf16
-      - algorithm.dreamer_config.perf.static_pad=false
-      - algorithm.dreamer_config.perf.dedup_value=false
       - algorithm.dreamer_config.perf.cudnn_benchmark=true
       - algorithm.dreamer_config.perf.tf32=true
-      - algorithm.dreamer_config.perf.foreach_laprop=false
-      - algorithm.dreamer_config.perf.channels_last=true
       - algorithm.buffer_config.pin_memory=true
       - algorithm.train_ratio=256
