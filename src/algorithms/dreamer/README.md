@@ -173,18 +173,18 @@ loss scales at 1 and updates the slow critic at every step.
 
 | Option | Effect |
 |---|---|
-| `dreamer_config.compile` | `true`: the whole learner step is compiled and captured in a CUDA graph. `false`: eager. A string selects the torch.compile mode. The first compile takes minutes |
+| `dreamer_config.compile` | `true`: the whole learner step is compiled and captured in a CUDA graph. `false`: eager. A string selects the torch.compile mode. The first compile takes long: at `200m` on a B200 about 9 min, DreamerPro 15 min |
 | `dreamer_config.perf.amp` | `bf16`: bfloat16 autocast without gradient scaling, as in the official code. `"off"`: f32 |
 | `dreamer_config.perf.cudnn_benchmark`, `perf.tf32` | the PyTorch backend flags of these names |
 | `buffer_config.pin_memory` | samples the batch into page-locked memory, for an asynchronous copy to the GPU |
 
 All are on by default. Time per update on an RTX 2080 Ti (`12m`, batch 16 x 64, f32):
 
-| | compiled | eager | GPU memory, compiled |
+| | compiled | eager | GPU memory reserved, compiled |
 |---|---|---|---|
-| DreamerV3 | 141 ms | 435 ms | 3.3 GB |
-| R2-Dreamer | 114 ms | 425 ms | 2.7 GB |
-| DreamerPro | 223 ms | 749 ms | 4.8 GB |
+| DreamerV3 | 134 ms | 461 ms | 2.7 GB |
+| R2-Dreamer | 107 ms | 466 ms | 2.5 GB |
+| DreamerPro | 205 ms | 786 ms | 4.8 GB |
 
 ## Adding a variant
 
