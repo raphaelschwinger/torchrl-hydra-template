@@ -34,12 +34,11 @@ import torchrl.modules.models.model_based as model_based
 from omegaconf import OmegaConf
 from tensordict import TensorDict
 from torchrl.data import Composite, OneHot, Unbounded
-from torchrl.modules.distributions import OneHotCategorical
 
 import embodied.jax.nets as nn
 import embodied.jax.outs as outs
 from dreamerv3.agent import Agent
-from src.algorithms.dreamer.model import DreamerV3
+from src.algorithms.dreamer.model import DreamerV3, dreamerv3
 
 OVERRIDES = [a.split("=", 1) for a in sys.argv[2:]]
 B, T, ACTIONS, STEPS = 3, 10, 6, 4
@@ -92,7 +91,7 @@ def ours():
         return torch.nn.functional.one_hot(dist.logits.argmax(-1), dist.logits.shape[-1])
 
     model_based._straight_through_categorical = argmax_sample
-    OneHotCategorical.sample = OneHotCategorical.rsample = argmax_action
+    dreamerv3._OneHotAction.sample = dreamerv3._OneHotAction.rsample = argmax_action
     return DreamerV3(cfg, Composite(image=Unbounded((3, 64, 64))), OneHot(ACTIONS))
 
 

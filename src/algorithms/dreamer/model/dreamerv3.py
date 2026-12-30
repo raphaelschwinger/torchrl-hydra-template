@@ -26,6 +26,7 @@ import re
 from types import SimpleNamespace
 
 import torch
+import torch.nn.functional as F
 from tensordict import TensorDict
 from tensordict.nn import (
     InteractionType,
@@ -43,6 +44,7 @@ from torchrl.modules import (
     DreamerV3ImageDecoder,
     DreamerV3ImageEncoder,
     DreamerV3MLP,
+    OneHotCategorical,
     RSSMPosteriorV3,
     RSSMPriorV3,
     RSSMRolloutV3,
@@ -100,6 +102,20 @@ class _VectorDecoder(nn.Module):
 
     def forward(self, state, belief):
         return symexp(self.net(state, belief).float())
+
+
+class _OneHotAction(OneHotCategorical):
+    """TorchRL's action distribution with a `sample` that torch.compile can trace.
+
+    The original splits the compiled step at every imagined action, and DreamerPro's
+    backward pass then fails.
+    """
+
+    def sample(self, sample_shape=None):
+        probs = self.probs.float()
+        shape = (*(sample_shape or ()), *probs.shape[:-1], 1)
+        index = (torch.rand(shape, device=probs.device) > probs.cumsum(-1)).sum(-1)
+        return F.one_hot(index.clamp_max(probs.shape[-1] - 1), probs.shape[-1])
 
 
 class _GaussianActor(nn.Module):
@@ -349,6 +365,7 @@ class DreamerV3(nn.Module):
                 self.feat_dim, self.act_dim, depth=int(a.layers), num_cells=int(a.units),
                 unimix=float(a.unimix_ratio),
             )
+            self.actor[-1].distribution_class = _OneHotAction
         else:
             net = _GaussianActor(
                 self.feat_dim, self.act_dim, int(a.layers), int(a.units),

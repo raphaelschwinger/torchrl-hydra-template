@@ -344,6 +344,17 @@ def test_the_compiled_step_does_not_scan():
     assert stepper.rssm_scan_unroll is None
 
 
+def test_actions_are_drawn_from_the_policy():
+    actor, n = _model().actor, 20_000
+    logits = torch.tensor([2.0, 0.0, -1.0, 1.0, -30.0])
+    dist = actor[-1].distribution_class(logits=logits.expand(n, ACTIONS))
+    torch.manual_seed(0)
+    draws = dist.sample()
+    assert draws.shape == (n, ACTIONS) and (draws.sum(-1) == 1).all()
+    assert dist.sample((3,)).shape == (3, n, ACTIONS)
+    torch.testing.assert_close(draws.float().mean(0), logits.softmax(-1), atol=0.02, rtol=0)
+
+
 @pytest.mark.parametrize("scales", [{}, {"dyn_deter": 1.0, "typo": 1.0}])
 def test_losses_and_loss_scales_must_match(scales):
     model = _model(cls=_DeterPrediction, loss_scales=scales)
